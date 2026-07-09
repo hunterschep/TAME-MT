@@ -65,9 +65,9 @@ pairs and 2,000 test pairs:
 
 | Step | Backend | Time |
 | --- | --- | ---: |
-| `tame-mt demo opus100 --standard --pair de-en --retrieval exact` after download cache | `native_exact` | ~3.2s |
-| Four-pair OPUS-100 standard demo after download cache | `native_exact` | ~9.9s |
-| `tame-mt demo opus100 --quick --retrieval exact` after download cache | `native_exact` | ~0.6s |
+| `tame-mt demo opus100 --standard --pair de-en --retrieval exact --prediction-baseline tm` after download cache | `native_exact` + cached score | ~3.9s |
+| Four-pair OPUS-100 standard demo after download cache | `native_exact` + cached score | ~12.3s |
+| `tame-mt demo opus100 --quick --retrieval exact --prediction-baseline tm` after download cache | `native_exact` + cached score | ~0.7s |
 | Synthetic 100k train / 2k test, fresh audit | `native_exact` | ~4.1s |
 | Synthetic 100k train / 2k test, audit from `.tameidx` | `native_exact`, reused index | ~2.1s |
 | Synthetic 100k train / 2k test, prepared cached score | cached diagnostics | ~0.2s |

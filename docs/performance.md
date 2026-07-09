@@ -138,9 +138,9 @@ benchmark numbers.
 | Synthetic 1M train / 2k test, one-time compressed index build with `--threads 8` | `native_exact` | ~39.8s |
 | Synthetic 1M train / 2k test, indexed audit after `.tameidx` load with `--threads 8` | `native_exact`, reused index | ~23.4s |
 | Synthetic 1M train / 2k test, load + audit from `.tameidx` with `--threads 8` | `native_exact`, reused index | ~47.3s |
-| `tame-mt demo opus100 --quick --retrieval exact` after download cache | `native_exact` | ~0.6s |
-| `tame-mt demo opus100 --standard --pair de-en --retrieval exact` after download cache | `native_exact` | ~3.2s |
-| Four-pair OPUS-100 standard demo after download cache | `native_exact` | ~9.9s |
+| `tame-mt demo opus100 --quick --retrieval exact --prediction-baseline tm` after download cache | `native_exact` + cached score | ~0.7s |
+| `tame-mt demo opus100 --standard --pair de-en --retrieval exact --prediction-baseline tm` after download cache | `native_exact` + cached score | ~3.9s |
+| Four-pair OPUS-100 standard demo after download cache | `native_exact` + cached score | ~12.3s |
 | `score-cached` for one hypothesis | cached diagnostics | ~1.8s |
 | Synthetic 100k train / 2k test, fresh audit | `native_fast` | ~2.9s |
 | Synthetic 100k train / 2k test, one-time compressed index build | `native_fast` | ~4.3s |

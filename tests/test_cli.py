@@ -332,6 +332,76 @@ def test_cli_demo_opus100_dispatches_to_packaged_runner(
     ]
 
 
+def test_cli_demo_opus100_writes_prediction_baseline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tame_mt.demos import opus100
+
+    pair_data = opus100.PairData(
+        pair="de-en",
+        src_lang="de",
+        tgt_lang="en",
+        train_src=["Hallo Welt", "Guten Morgen", "Bis bald"],
+        train_tgt=["Hello world", "Good morning", "See you soon"],
+        test_src=["Hallo Welt", "Guten Abend"],
+        test_ref=["Hello world", "Good evening"],
+    )
+
+    def fake_download_pair(
+        pair: str,
+        downloads_dir: Path,
+        *,
+        retries: int,
+        timeout: float,
+    ) -> Path:
+        return downloads_dir / f"opus-100-corpus-{pair}-v1.0.tar.gz"
+
+    def fake_load_pair_data(
+        archive: Path,
+        pair: str,
+        train_limit: int,
+        test_limit: int,
+    ) -> opus100.PairData:
+        assert pair == "de-en"
+        return pair_data
+
+    monkeypatch.setattr(opus100, "download_pair", fake_download_pair)
+    monkeypatch.setattr(opus100, "load_pair_data", fake_load_pair_data)
+
+    output_dir = tmp_path / "run"
+    summary_dir = tmp_path / "summary"
+    args = opus100.build_parser("tame-mt demo opus100").parse_args(
+        [
+            "--quick",
+            "--output-dir",
+            str(output_dir),
+            "--summary-dir",
+            str(summary_dir),
+            "--summary-prefix",
+            "demo",
+        ]
+    )
+
+    rc = opus100.run_demo(args, command=["tame-mt", "demo", "opus100", "--quick"])
+
+    assert rc == 0
+    pred_lines = (
+        (output_dir / "prepared" / "de-en" / "test.pred.tm")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    assert pred_lines == ["Hello world", "Good morning"]
+    report = json.loads(
+        (output_dir / "reports" / "de-en.tm.score.json").read_text(encoding="utf-8")
+    )
+    assert report["quality"]["system"]["bleu"] == report["quality"]["tm"]["bleu"]
+    summary = json.loads((summary_dir / "demo.json").read_text(encoding="utf-8"))
+    assert summary["settings"]["prediction_baseline"] == "tm"
+    assert summary["rows"][0]["prediction_baseline"] == "tm"
+    assert "Sys-BLEU" in (summary_dir / "demo.md").read_text(encoding="utf-8")
+
+
 def test_cli_threads_are_deterministic_across_subprocess_runs(tmp_path: Path) -> None:
     pytest.importorskip("tame_mt._native")
     semantic_payloads = []

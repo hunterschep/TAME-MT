@@ -127,5 +127,6 @@ tame-mt demo opus100 \
   --pair de-en \
   --retrieval exact \
   --require-native \
+  --prediction-baseline tm \
   --output-dir /tmp/tame_opus100_acceptance \
   --summary-dir /tmp/tame_opus100_acceptance/summary

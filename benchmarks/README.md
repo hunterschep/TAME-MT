@@ -98,7 +98,8 @@ For public-corpus timing, use:
 python examples/public_corpora_demo/run_opus100_demo.py \
   --pair de-en \
   --train-limit 50000 \
-  --test-limit 2000
+  --test-limit 2000 \
+  --prediction-baseline tm
 ```
 
 For production-like local timing, measure all three stages separately:

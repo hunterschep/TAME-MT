@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 - 2026-07-09
+
+- Added a repo-local TAME-MT agent skill under `.agents/skills/tame-mt`.
+- Included the TAME-MT skill in source distributions.
+- Added public-corpus demo, performance, and acceptance-gate improvements for the 0.2.2 release branch.
+
 ## 0.2.1 - 2026-06-30
 
 - Made the PyPI publish job retry-safe by checking existing PyPI filenames and

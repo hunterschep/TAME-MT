@@ -5,6 +5,7 @@ include SECURITY.md
 include Cargo.toml
 include Cargo.lock
 include src/lib.rs
+recursive-include .agents *.md *.yaml
 recursive-include benchmarks *.md *.py
 recursive-include docs *.md
 recursive-include .github *.yml

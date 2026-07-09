@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Run a reproducible TAME-MT audit demo on public OPUS-100 corpora.
+"""Run a reproducible TAME-MT scoring demo on public OPUS-100 corpora.
 
 The script downloads OPUS-100 language-pair tarballs, prepares capped train/test
-files, runs TAME-MT audit mode through the Python API, and writes summary files.
+files, runs TAME-MT through the Python API, and writes summary files.
 
 The default caps are intentionally modest so the demo can run on a laptop. Do
 not treat capped-subset numbers as final benchmark claims.
@@ -87,7 +87,7 @@ class PairData:
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Run a TAME-MT audit demo on OPUS-100 public corpora.",
+        description="Run a TAME-MT scoring demo on OPUS-100 public corpora.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     add_arguments(parser)
@@ -125,6 +125,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--index-mode", default="auto")
     parser.add_argument("--threads", default="auto")
     parser.add_argument("--require-native", action="store_true")
+    parser.add_argument(
+        "--prediction-baseline",
+        choices=["tm", "source-copy", "none"],
+        default="tm",
+        help=(
+            "deterministic hypothesis to score: nearest-neighbor TM output, "
+            "source-copy, or no system hypothesis"
+        ),
+    )
     parser.add_argument("--validate-approx-sample", type=int, default=0)
     parser.add_argument("--validate-approx-seed", type=int, default=13)
     parser.add_argument(
@@ -209,7 +218,7 @@ def run_demo(args: argparse.Namespace, *, command: list[str] | None = None) -> i
             raise SystemExit(f"failed to prepare {pair}: {exc}") from exc
         write_prepared_files(data, prepared_dir)
         audit_start = time.perf_counter()
-        result = scorer.evaluate_corpus(
+        audit_result = scorer.evaluate_corpus(
             train_src=data.train_src,
             train_tgt=data.train_tgt,
             test_src=data.test_src,
@@ -217,41 +226,70 @@ def run_demo(args: argparse.Namespace, *, command: list[str] | None = None) -> i
             hyp=None,
         )
         validation_payload = None
+        validation_warning = None
         if args.validate_approx_sample > 0:
             validation = validate_approximate_run(
                 train_src=data.train_src,
                 train_tgt=data.train_tgt,
                 test_src=data.test_src,
                 refs=[data.test_ref],
-                approx_exposures=result.exposures,
-                approx_tm_results=result.tm_results,
+                approx_exposures=audit_result.exposures,
+                approx_tm_results=audit_result.tm_results,
                 config=scorer.config,
                 sample_size=args.validate_approx_sample,
                 seed=args.validate_approx_seed,
                 exact_mode=args.validate_approx_exact_mode,
             )
-            result.report.approx_validation = validation.payload
             validation_payload = validation.payload
             if validation.failures:
-                message = "approximate validation failed: " + "; ".join(validation.failures)
+                validation_warning = "approximate validation failed: " + "; ".join(
+                    validation.failures
+                )
                 if args.allow_approx_validation_failure:
-                    result.report.warnings.append(message)
+                    audit_result.report.warnings.append(validation_warning)
                 else:
-                    raise SystemExit(message)
+                    raise SystemExit(validation_warning)
+        hyp = prediction_hypothesis(args.prediction_baseline, data, audit_result.tm_hyp)
+        if hyp is None:
+            report = audit_result.report
+        else:
+            write_prediction_file(data, prepared_dir, args.prediction_baseline, hyp)
+            report = scorer.score_from_artifacts(
+                exposures=audit_result.exposures,
+                tm_results=audit_result.tm_results,
+                refs=[data.test_ref],
+                hyp=hyp,
+                num_train=len(data.train_src),
+                artifact_backend=audit_result.report.backend,
+            )
+            report.approx_validation = validation_payload
+            if validation_warning is not None and args.allow_approx_validation_failure:
+                report.warnings.append(validation_warning)
+        if hyp is None:
+            report.approx_validation = validation_payload
         audit_seconds = time.perf_counter() - audit_start
-        report_path = reports_dir / f"{pair}.audit.json"
-        write_json_report(report_path, result.report)
-        rows.append(summary_row(data, result.report.to_dict(), audit_seconds))
+        report_kind = "audit" if hyp is None else f"{args.prediction_baseline}.score"
+        report_path = reports_dir / f"{pair}.{report_kind}.json"
+        write_json_report(report_path, report)
+        rows.append(
+            summary_row(
+                data,
+                report.to_dict(),
+                audit_seconds,
+                prediction_baseline=args.prediction_baseline,
+            )
+        )
         profiles.append(
             {
                 "pair": pair,
                 "audit_seconds": audit_seconds,
                 "report_path": str(report_path),
                 "approx_validation": validation_payload,
-                "signature": result.report.signature,
-                "backend": result.report.backend,
-                "retrieval": asdict(result.report.retrieval),
-                "performance": asdict(result.report.performance),
+                "prediction_baseline": args.prediction_baseline,
+                "signature": report.signature,
+                "backend": report.backend,
+                "retrieval": asdict(report.retrieval),
+                "performance": asdict(report.performance),
             }
         )
 
@@ -298,6 +336,20 @@ def resolve_tier_defaults(args: argparse.Namespace) -> None:
         args.summary_dir = str(Path(args.output_dir) / "summary")
     if not args.summary_prefix:
         args.summary_prefix = f"{tier_name}.summary"
+
+
+def prediction_hypothesis(
+    baseline: str,
+    data: PairData,
+    tm_hyp: list[str],
+) -> list[str] | None:
+    if baseline == "none":
+        return None
+    if baseline == "tm":
+        return list(tm_hyp)
+    if baseline == "source-copy":
+        return list(data.test_src)
+    raise DemoError(f"unsupported prediction baseline: {baseline}")
 
 
 def summary_artifact_path(summary_base: Path, extension: str) -> Path:
@@ -424,10 +476,23 @@ def write_prepared_files(data: PairData, prepared_dir: Path) -> None:
     write_lines(pair_dir / "test.ref", data.test_ref)
 
 
+def write_prediction_file(
+    data: PairData,
+    prepared_dir: Path,
+    baseline: str,
+    hyp: list[str],
+) -> None:
+    pair_dir = prepared_dir / data.pair
+    pair_dir.mkdir(parents=True, exist_ok=True)
+    write_lines(pair_dir / f"test.pred.{baseline}", hyp)
+
+
 def summary_row(
     data: PairData,
     report: dict[str, object],
     audit_seconds: float,
+    *,
+    prediction_baseline: str,
 ) -> dict[str, object]:
     quality = report["quality"]
     exposure = report["exposure"]
@@ -446,9 +511,11 @@ def summary_row(
     }
     source = exposure["source"]
     pair = exposure["pair"]
+    system = quality["system"]
     tm = quality["tm"]
     assert isinstance(source, dict)
     assert isinstance(pair, dict)
+    assert isinstance(system, dict)
     assert isinstance(tm, dict)
     source_thresholds = source["at_threshold"]
     pair_thresholds = pair["at_threshold"]
@@ -458,20 +525,29 @@ def summary_row(
     near = bins["near"]
     assert isinstance(far, dict)
     assert isinstance(near, dict)
+    artifact_backend = backend.get("artifact_backend")
+    exposure_backend = artifact_backend if isinstance(artifact_backend, dict) else backend
     return {
         "pair": data.pair,
         "direction": f"{data.src_lang}->{data.tgt_lang}",
         "train_used": len(data.train_src),
         "test_used": len(data.test_src),
-        "backend": backend["name"],
-        "backend_exact": backend["exact"],
+        "backend": exposure_backend["name"],
+        "backend_exact": exposure_backend["exact"],
+        "score_backend": backend["name"],
+        "score_index_reused": backend["index_reused"],
         "retrieval": retrieval["mode"],
+        "prediction_baseline": prediction_baseline,
         "source_exposure_mode": retrieval["source_exposure_mode"],
         "pair_exposure_mode": retrieval["pair_exposure_mode"],
         "tm_retrieval_exact": retrieval["tm_retrieval_exact"],
         "audit_seconds": audit_seconds,
+        "system_bleu": system["bleu"],
+        "system_chrf": system["chrf"],
         "tm_bleu": tm["bleu"],
         "tm_chrf": tm["chrf"],
+        "delta_tm_bleu": cast(dict[str, object], quality["delta_tm"])["bleu"],
+        "delta_tm_chrf": cast(dict[str, object], quality["delta_tm"])["chrf"],
         "mean_source_exposure": source["mean"],
         "source_near_dup_at_085": source_thresholds["0.85"],
         "exact_source_overlap": source["exact_overlap"],
@@ -518,6 +594,7 @@ def write_summary_json(
             "threads": args.threads,
             "validate_approx_sample": args.validate_approx_sample,
             "validate_approx_seed": args.validate_approx_seed,
+            "prediction_baseline": args.prediction_baseline,
             "download_retries": args.download_retries,
             "download_timeout": args.download_timeout,
         },
@@ -547,31 +624,45 @@ def write_summary_markdown(
         f"- Train cap per pair: {train_limit:,} aligned pairs",
         f"- Test cap per pair: {test_limit:,} aligned pairs",
         "- Direction: first language in the OPUS-100 pair name to second language",
-        "- Mode: TAME-MT audit, so no system hypothesis was evaluated",
+        "- Mode: TAME-MT scoring with deterministic demo hypotheses",
         "- Retrieval: exact by default; approximate runs require explicit opt-in",
         "",
-        "| Pair | Direction | Train | Test | Retrieval | Backend | Audit s | TM-BLEU | "
-        "TM-chrF | Mean SX | SourceNearDup@0.85 | PairLeakTopK@0.85 | ExactPair | "
-        "Far % | Warnings |",
-        "| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | "
-        "---: | ---: | ---: | ---: |",
+        "| Pair | Direction | Train | Test | Pred | Retrieval | Backend | Audit+score s | "
+        "Sys-BLEU | TM-BLEU | Delta | Mean SX | SourceNearDup@0.85 | "
+        "PairLeakTopK@0.85 | ExactPair | Far % | Warnings |",
+        "| --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | "
+        "---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in rows:
+        row_payload = cast(dict[str, Any], row)
         lines.append(
-            "| {pair} | {direction} | {train_used:,} | {test_used:,} | {retrieval} | "
-            "{backend} | {audit_seconds:.2f} | {tm_bleu:.2f} | {tm_chrf:.2f} | "
-            "{mean_source_exposure:.3f} | {source_near_dup_at_085:.2%} | "
-            "{pair_leak_topk_at_085:.2%} | {exact_pair_overlap:.2%} | {far_pct:.2%} | "
-            "{warning_count} |".format(**cast(dict[str, Any], row))
+            f"| {row_payload['pair']} | {row_payload['direction']} | "
+            f"{_fmt_int(row_payload['train_used'])} | {_fmt_int(row_payload['test_used'])} | "
+            f"{row_payload['prediction_baseline']} | {row_payload['retrieval']} | "
+            f"{row_payload['backend']} | {_fmt_float(row_payload['audit_seconds'], 2)} | "
+            f"{_fmt_float(row_payload['system_bleu'], 2)} | "
+            f"{_fmt_float(row_payload['tm_bleu'], 2)} | "
+            f"{_fmt_float(row_payload['delta_tm_bleu'], 2)} | "
+            f"{_fmt_float(row_payload['mean_source_exposure'], 3)} | "
+            f"{_fmt_pct(row_payload['source_near_dup_at_085'])} | "
+            f"{_fmt_pct(row_payload['pair_leak_topk_at_085'])} | "
+            f"{_fmt_pct(row_payload['exact_pair_overlap'])} | "
+            f"{_fmt_pct(row_payload['far_pct'])} | {row_payload['warning_count']} |"
         )
     lines.extend(
         [
             "",
-            "Interpretation: lower TM-BLEU and lower PairLeakTopK suggest that this capped",
-            "training subset does not make the test split easy to solve by source-side",
-            "nearest-neighbor reuse. High far-bin coverage means the split contains many",
-            "examples that are distant from the capped training subset under default",
-            "character n-gram Jaccard exposure.",
+            "Prediction files are deterministic demo baselines written beside the prepared",
+            "test references. `tm` means the hypothesis is the target sentence attached to",
+            "the nearest training source. It is not a trained neural MT system; it makes",
+            "the relationship between train-test exposure and translation-memory reuse",
+            "easy to inspect.",
+            "",
+            "Interpretation: low TM-BLEU and low PairLeakTopK suggest that this capped",
+            "training subset does not make the test split easy to solve by exact",
+            "source-side nearest-neighbor reuse. High far-bin coverage means many",
+            "examples are distant from the capped training subset under default character",
+            "n-gram Jaccard exposure.",
             "",
             "These are demonstration numbers for capped subsets, not definitive claims",
             "about full OPUS-100 language-pair releases. If retrieval is approximate,",
@@ -579,6 +670,22 @@ def write_summary_markdown(
         ]
     )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _fmt_int(value: object) -> str:
+    return f"{int(cast(int | float, value)):,}"
+
+
+def _fmt_float(value: object, digits: int) -> str:
+    if isinstance(value, int | float):
+        return f"{value:.{digits}f}"
+    return "n/a"
+
+
+def _fmt_pct(value: object) -> str:
+    if isinstance(value, int | float):
+        return f"{value:.2%}"
+    return "n/a"
 
 
 def write_profile_json(
@@ -605,6 +712,7 @@ def write_profile_json(
             "threads": args.threads,
             "validate_approx_sample": args.validate_approx_sample,
             "validate_approx_seed": args.validate_approx_seed,
+            "prediction_baseline": args.prediction_baseline,
             "download_retries": args.download_retries,
             "download_timeout": args.download_timeout,
         },

@@ -7,18 +7,24 @@ OPUS-100 supervised train/test splits.
 - Train cap per pair: 10,000 aligned pairs
 - Test cap per pair: 500 aligned pairs
 - Direction: first language in the OPUS-100 pair name to second language
-- Mode: TAME-MT audit, so no system hypothesis was evaluated
+- Mode: TAME-MT scoring with deterministic demo hypotheses
 - Retrieval: exact by default; approximate runs require explicit opt-in
 
-| Pair | Direction | Train | Test | Retrieval | Backend | Audit s | TM-BLEU | TM-chrF | Mean SX | SourceNearDup@0.85 | PairLeakTopK@0.85 | ExactPair | Far % | Warnings |
-| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| de-en | de->en | 10,000 | 500 | exact | native_exact | 0.63 | 8.60 | 20.09 | 0.183 | 0.60% | 0.20% | 0.00% | 88.60% | 0 |
+| Pair | Direction | Train | Test | Pred | Retrieval | Backend | Audit+score s | Sys-BLEU | TM-BLEU | Delta | Mean SX | SourceNearDup@0.85 | PairLeakTopK@0.85 | ExactPair | Far % | Warnings |
+| --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| de-en | de->en | 10,000 | 500 | tm | exact | native_exact | 0.72 | 8.60 | 8.60 | 0.00 | 0.183 | 0.60% | 0.20% | 0.00% | 88.60% | 1 |
 
-Interpretation: lower TM-BLEU and lower PairLeakTopK suggest that this capped
-training subset does not make the test split easy to solve by source-side
-nearest-neighbor reuse. High far-bin coverage means the split contains many
-examples that are distant from the capped training subset under default
-character n-gram Jaccard exposure.
+Prediction files are deterministic demo baselines written beside the prepared
+test references. `tm` means the hypothesis is the target sentence attached to
+the nearest training source. It is not a trained neural MT system; it makes
+the relationship between train-test exposure and translation-memory reuse
+easy to inspect.
+
+Interpretation: low TM-BLEU and low PairLeakTopK suggest that this capped
+training subset does not make the test split easy to solve by exact
+source-side nearest-neighbor reuse. High far-bin coverage means many
+examples are distant from the capped training subset under default character
+n-gram Jaccard exposure.
 
 These are demonstration numbers for capped subsets, not definitive claims
 about full OPUS-100 language-pair releases. If retrieval is approximate,

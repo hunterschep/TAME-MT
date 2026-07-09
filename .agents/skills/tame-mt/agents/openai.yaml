@@ -1,0 +1,4 @@
+interface:
+  display_name: "TAME-MT"
+  short_description: "Evaluate MT with train-test exposure"
+  default_prompt: "Use $tame-mt to audit train-test exposure and score MT outputs."

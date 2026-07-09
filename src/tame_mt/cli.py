@@ -305,7 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     opus100_parser = demo_subparsers.add_parser(
         "opus100",
         help="run the OPUS-100 public-corpora demo",
-        description="Run a reproducible TAME-MT audit demo on OPUS-100 public corpora.",
+        description="Run a reproducible TAME-MT scoring demo on OPUS-100 public corpora.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     opus100_demo.add_arguments(opus100_parser)
