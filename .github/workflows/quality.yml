@@ -1,0 +1,177 @@
+name: Quality
+
+# These jobs can run code that allocates memory without limit. Run them here, where
+# `ulimit -v` stops them, and never on a personal computer. To test a branch before it
+# is merged, push it to a `quality/` branch.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  push:
+    branches: ["quality/**"]
+  workflow_dispatch:
+    inputs:
+      mutation:
+        description: Run mutation tests
+        type: boolean
+        default: true
+      fuzz:
+        description: Run fuzzing
+        type: boolean
+        default: true
+      property:
+        description: Run deep Hypothesis tests
+        type: boolean
+        default: true
+      proptest:
+        description: Run Rust contract tests
+        type: boolean
+        default: true
+      fuzz-seconds:
+        description: Seconds to fuzz each target
+        type: number
+        default: 600
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutation:
+    name: Mutation testing shard ${{ matrix.shard }}/4
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.mutation == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3] # cargo-mutants counts from 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: mutants-${{ matrix.shard }}
+      - name: Run mutation tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          ulimit -v 6291456
+          cargo mutants --package tame-core --shard "$SHARD/4" -j 1 --timeout 120 --colors never
+      - name: Upload mutation output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out/
+          if-no-files-found: ignore
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.fuzz == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      FUZZ_SECONDS: ${{ github.event.inputs['fuzz-seconds'] || 600 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [normalize, read_lines, search, open_index]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: nightly
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz -> target
+          cache-directories: fuzz/corpus
+          cache-on-failure: true
+          shared-key: fuzz-${{ matrix.target }}
+      - name: Fuzz target
+        working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ulimit -v 6291456
+          cargo fuzz run "$TARGET" --sanitizer none -- -max_total_time="${FUZZ_SECONDS:-600}" -rss_limit_mb=2048 -malloc_limit_mb=2048
+      - name: Upload crashes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+
+  property:
+    name: Deep property tests
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.property == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      HYPOTHESIS_PROFILE: deep
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: property
+      - name: Run deep property tests
+        run: |
+          ulimit -v 6291456
+          uv sync --locked --group dev
+          uv run --no-sync pytest tests/property
+
+  proptest:
+    name: Rust contract tests
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.proptest == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      PROPTEST_CASES: "20000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: proptest
+      - name: Run Rust contract tests
+        run: |
+          ulimit -v 6291456
+          cargo test --release -p tame-core --locked --tests
