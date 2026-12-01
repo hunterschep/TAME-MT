@@ -9,6 +9,7 @@ dist/
 site/
 demo_runs/
 studies/data/
-python/tame_mt/_native*
+python/tame_mt/_native*.so
+python/tame_mt/_native*.pyd
 *.py[cod]
 .DS_Store
