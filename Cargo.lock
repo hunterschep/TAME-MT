@@ -783,6 +783,7 @@ dependencies = [
 name = "tame-py"
 version = "1.0.0-rc.1"
 dependencies = [
+ "blake3",
  "pyo3",
  "rayon",
  "tame-core",
