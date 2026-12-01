@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 - 2026-11-30
+
+This release can change pair exposure and `PairLeakTopK` scores. Re-run any
+reported pair results on corpora with repeated source or target segments.
+
+- Fixed pair exposure when a test source or reference exactly matches training
+  text. Retrieval stopped at the first matching row, which could hide the real
+  training pair when that text was repeated. A copied test pair could report
+  `pair_exact: true` with a pair exposure of `0.0`.
+- An exact pair now always has pair exposure `1.0`. `pair_nn_index` is null if
+  the matching row is outside the top-k candidates.
+- Cached artifacts from another TAME-MT version are now rejected, so old pair
+  scores cannot appear under a new signature. Re-run `audit --cache-out`.
+  Existing `.tameidx` bundles still work.
+- `PairLeakTopK` is still limited to top-k candidates and can miss near-duplicate
+  pairs. Use `--exact-pair-thresholds` to check every training row.
+
 ## 0.2.2 - 2026-07-09
 
 - Added a repo-local TAME-MT agent skill under `.agents/skills/tame-mt`.

@@ -19,8 +19,8 @@ still pre-1.0.
 ```json
 {
   "schema_version": "1.0",
-  "tame_version": "0.2.2",
-  "signature": "tame-mt|v:0.2.2|...",
+  "tame_version": "0.3.0",
+  "signature": "tame-mt|v:0.3.0|...",
   "data": {},
   "config": {},
   "retrieval": {},
