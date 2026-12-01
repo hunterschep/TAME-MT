@@ -158,6 +158,9 @@ def compute_exposure_result(
                 if target_index is not None and ref_texts
                 else None
             )
+            if pair_exact and pair_nn is not None and pair_nn.score < 1.0:
+                # The exact row fell outside top-k, so its score is known but its index is not.
+                pair_nn = NeighborResult(index=None, score=1.0, exact=True)
             pair_ref_index: int | None = None
             if (
                 target_index is not None
