@@ -17,6 +17,7 @@ from tame_mt.config import ScoreConfig
 from tame_mt.exceptions import ConfigurationError, InputDataError
 from tame_mt.report import config_to_dict
 from tame_mt.schema import SegmentExposure, SegmentTMResult
+from tame_mt.version import __version__
 
 
 def _payload(index: int) -> dict[str, object]:
@@ -49,6 +50,7 @@ def _metadata(config: ScoreConfig | None = None) -> dict[str, object]:
     return {
         "schema_version": "1.0",
         "artifact": "segment_jsonl",
+        "tame_version": __version__,
         "signature": "tame-mt|test",
         "data": {"num_train": 4, "num_test": 1, "num_refs": 1},
         "config": config_to_dict(config or ScoreConfig()),
@@ -383,6 +385,20 @@ def test_load_cached_artifact_requires_tm_text_for_scoring(tmp_path: Path) -> No
 
     with pytest.raises(InputDataError, match="does not contain TM hypotheses"):
         load_cached_artifact(path, refs=refs)
+
+
+def test_validate_segment_metadata_rejects_other_version() -> None:
+    metadata = _metadata()
+    metadata["tame_version"] = "0.2.2"
+
+    with pytest.raises(InputDataError, match="written by TAME-MT '0.2.2'"):
+        validate_segment_metadata(
+            metadata,
+            config=ScoreConfig(),
+            num_train=4,
+            num_test=1,
+            num_refs=1,
+        )
 
 
 def test_validate_segment_metadata_rejects_schema_mismatch() -> None:
