@@ -1,0 +1,9 @@
+# Mutate the engine. The Python bindings only pass values through.
+examine_globs = ["crates/tame-core/src/**"]
+
+# This file only formats error messages.
+exclude_globs = ["crates/tame-core/src/error.rs"]
+
+profile = "release"
+timeout_multiplier = 2.0
+minimum_test_timeout = 60.0

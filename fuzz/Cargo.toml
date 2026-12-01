@@ -20,3 +20,21 @@ path = "fuzz_targets/normalize.rs"
 test = false
 doc = false
 bench = false
+[[bin]]
+name = "read_lines"
+path = "fuzz_targets/read_lines.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "search"
+path = "fuzz_targets/search.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "open_index"
+path = "fuzz_targets/open_index.rs"
+test = false
+doc = false
+bench = false
