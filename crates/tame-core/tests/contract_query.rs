@@ -171,7 +171,7 @@ fn rows() -> impl Strategy<Value = Vec<(String, String)>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(common::cases(400))]
     #[test]
     fn matches_brute_force(
         rows in rows(),

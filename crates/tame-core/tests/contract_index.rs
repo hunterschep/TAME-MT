@@ -113,7 +113,7 @@ fn rows_past_the_u16_limit_keep_their_numbers() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(common::cases(300))]
     #[test]
     fn matches_the_reference(
         line in "[ab測\u{10FFFF}]{0,12}",

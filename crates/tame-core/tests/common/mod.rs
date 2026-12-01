@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use proptest::test_runner::Config;
 use tame_core::{Best, Exposure, Fingerprint, Gram, Index, Lines, Query, Settings, Side};
 
 pub fn char_grams(line: &str, orders: &[u8]) -> BTreeSet<Vec<char>> {
@@ -168,5 +169,14 @@ pub fn query(source: &str, references: &[&str]) -> Query {
     Query {
         source: source.to_string(),
         references: strings(references),
+    }
+}
+
+/// Runs `cases` property cases, unless PROPTEST_CASES asks for a different number.
+pub fn cases(cases: u32) -> Config {
+    if std::env::var_os("PROPTEST_CASES").is_some() {
+        Config::default()
+    } else {
+        Config::with_cases(cases)
     }
 }
