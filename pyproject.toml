@@ -38,6 +38,9 @@ tame-mt = "tame_mt.cli:main"
 
 [dependency-groups]
 dev = ["hypothesis", "jsonschema", "maturin>=1.9,<2", "mypy", "pytest", "ruff", "types-jsonschema"]
+docs = [
+    "mkdocs-material>=9.6",
+]
 
 [tool.maturin]
 manifest-path = "crates/tame-py/Cargo.toml"
