@@ -1,12 +1,377 @@
 //! Parallel index construction.
 
-use crate::{Index, Lines, Result, Settings};
+use std::cmp::Ordering;
+
+use rayon::prelude::*;
+
+use crate::grams::gram_set;
+use crate::text;
+use crate::{Error, Fingerprint, Gram, Index, Lines, Result, Settings, Side};
+
+/// Partitions stay at or below this many rows so a local row number fits in `u16`.
+const PARTITION_ROWS: usize = u16::MAX as usize + 1;
+
+/// How many pairs a chunk may collect before it is sorted and compressed.
+const PAIR_LIMIT: usize = 1 << 18;
+
+/// A sorted gram run over a contiguous range of rows.
+struct Run {
+    /// The first global row of the partition. Values in `rows` count from here.
+    first_row: u32,
+    grams: Vec<Gram>,
+    /// `rows[starts[g]..starts[g + 1]]` are the local rows containing `grams[g]`.
+    starts: Vec<u64>,
+    rows: Vec<u16>,
+}
+
+/// A gram and the row that contains it. Packed, because `(u128, u16)` would take 32 bytes.
+#[repr(C, packed)]
+struct Pair {
+    gram: Gram,
+    row: u16,
+}
 
 /// Builds an index. The result does not depend on the number of threads.
 pub fn build(settings: &Settings, source: Lines, target: Option<Lines>) -> Result<Index> {
-    todo!(
-        "{settings:?} {} {:?}",
-        source.len(),
-        target.map(|lines| lines.len())
-    )
+    settings.validate()?;
+    if let Some(target) = &target
+        && target.len() != source.len()
+    {
+        return Err(Error::Input(format!(
+            "source has {} rows but target has {}",
+            source.len(),
+            target.len()
+        )));
+    }
+    if source.len() > u32::MAX as usize {
+        return Err(Error::Input(format!(
+            "corpus has {} rows, but at most {} are supported",
+            source.len(),
+            u32::MAX
+        )));
+    }
+    let source = build_side(settings, source);
+    let target = target.map(|lines| build_side(settings, lines));
+    Ok(Index {
+        settings: settings.clone(),
+        source,
+        target,
+    })
+}
+
+fn build_side(settings: &Settings, lines: Lines) -> Side {
+    let rows = lines.len();
+    let workers = rayon::current_num_threads().max(1);
+    // Keep every worker busy with the same number of partitions; a row-local id must
+    // still fit in `u16`, so very large corpora need more than one round.
+    let rounds = rows.div_ceil(workers * PARTITION_ROWS).max(1);
+    let partitions = (workers * rounds).min(rows.max(1));
+    let part_rows = rows.div_ceil(partitions);
+
+    let parts: Vec<(Run, Vec<u32>, Vec<Fingerprint>)> = (0..partitions)
+        .into_par_iter()
+        .map(|part| {
+            let first = (part * part_rows).min(rows);
+            let end = (first + part_rows).min(rows);
+            build_partition(settings, &lines, first, end)
+        })
+        .collect();
+
+    let mut gram_counts = Vec::with_capacity(rows);
+    let mut fingerprints = Vec::with_capacity(rows);
+    let mut runs = Vec::with_capacity(partitions);
+    for (run, counts, prints) in parts {
+        runs.push(run);
+        gram_counts.extend(counts);
+        fingerprints.extend(prints);
+    }
+
+    let (grams, offsets, postings) = merge_runs(&runs);
+    Side {
+        grams,
+        offsets,
+        postings,
+        gram_counts,
+        fingerprints,
+        lines,
+    }
+}
+
+type Partition = (Run, Vec<u32>, Vec<Fingerprint>);
+
+fn build_partition(settings: &Settings, lines: &Lines, first: usize, end: usize) -> Partition {
+    let rows = end - first;
+    let mut gram_counts = Vec::with_capacity(rows);
+    let mut fingerprints = Vec::with_capacity(rows);
+    let mut pairs: Vec<Pair> = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
+    let mut grams: Vec<Gram> = Vec::new();
+    let mut batch_start = 0;
+
+    while batch_start < rows {
+        pairs.clear();
+        let mut batch_end = batch_start;
+        while batch_end < rows && pairs.len() < PAIR_LIMIT {
+            let normalized = text::normalize(lines.get(first + batch_end), settings);
+            fingerprints.push(text::fingerprint(&normalized));
+            gram_set(&normalized, &settings.orders, &mut grams);
+            gram_counts.push(grams.len() as u32);
+            let row = batch_end as u16;
+            pairs.extend(grams.iter().map(|&gram| Pair { gram, row }));
+            batch_end += 1;
+        }
+        pairs.sort_unstable_by_key(|pair| (pair.gram, pair.row));
+        runs.push(run_from_pairs(&pairs, first as u32));
+        batch_start = batch_end;
+    }
+
+    while runs.len() > 1 {
+        let mut merged = Vec::with_capacity(runs.len().div_ceil(2));
+        let mut iter = runs.into_iter();
+        while let Some(left) = iter.next() {
+            match iter.next() {
+                Some(right) => merged.push(merge_pair(left, right)),
+                None => merged.push(left),
+            }
+        }
+        runs = merged;
+    }
+    let run = match runs.pop() {
+        Some(run) => run,
+        None => Run {
+            first_row: first as u32,
+            grams: Vec::new(),
+            starts: vec![0],
+            rows: Vec::new(),
+        },
+    };
+    (run, gram_counts, fingerprints)
+}
+
+fn run_from_pairs(pairs: &[Pair], first_row: u32) -> Run {
+    let mut grams = Vec::new();
+    let mut starts = vec![0u64];
+    let mut rows = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let (gram, row) = (pair.gram, pair.row);
+        if grams.last() != Some(&gram) {
+            if !grams.is_empty() {
+                starts.push(rows.len() as u64);
+            }
+            grams.push(gram);
+        }
+        rows.push(row);
+    }
+    if !grams.is_empty() {
+        starts.push(rows.len() as u64);
+    }
+    Run {
+        first_row,
+        grams,
+        starts,
+        rows,
+    }
+}
+
+fn append_rows(rows: &mut Vec<u16>, run: &Run, index: usize) {
+    let start = run.starts[index] as usize;
+    let end = run.starts[index + 1] as usize;
+    rows.extend_from_slice(&run.rows[start..end]);
+}
+
+fn append_gram(
+    grams: &mut Vec<Gram>,
+    starts: &mut Vec<u64>,
+    rows: &mut Vec<u16>,
+    run: &Run,
+    index: usize,
+) {
+    grams.push(run.grams[index]);
+    append_rows(rows, run, index);
+    starts.push(rows.len() as u64);
+}
+
+fn merge_pair(left: Run, right: Run) -> Run {
+    let mut grams = Vec::with_capacity(left.grams.len() + right.grams.len());
+    let mut starts = Vec::with_capacity(left.grams.len() + right.grams.len() + 1);
+    starts.push(0);
+    let mut rows = Vec::with_capacity(left.rows.len() + right.rows.len());
+    let (mut i, mut j) = (0, 0);
+    while i < left.grams.len() && j < right.grams.len() {
+        match left.grams[i].cmp(&right.grams[j]) {
+            Ordering::Less => {
+                append_gram(&mut grams, &mut starts, &mut rows, &left, i);
+                i += 1;
+            }
+            Ordering::Greater => {
+                append_gram(&mut grams, &mut starts, &mut rows, &right, j);
+                j += 1;
+            }
+            Ordering::Equal => {
+                grams.push(left.grams[i]);
+                append_rows(&mut rows, &left, i);
+                append_rows(&mut rows, &right, j);
+                starts.push(rows.len() as u64);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    while i < left.grams.len() {
+        append_gram(&mut grams, &mut starts, &mut rows, &left, i);
+        i += 1;
+    }
+    while j < right.grams.len() {
+        append_gram(&mut grams, &mut starts, &mut rows, &right, j);
+        j += 1;
+    }
+    Run {
+        first_row: left.first_row,
+        grams,
+        starts,
+        rows,
+    }
+}
+
+/// Splits the gram space so ranges can be merged in parallel.
+fn cut_ranges(runs: &[Run]) -> Vec<(Gram, Option<Gram>)> {
+    let wanted = (rayon::current_num_threads().max(1) * 4).max(1);
+    let per_run = wanted * 2;
+    let mut sample = Vec::new();
+    for run in runs {
+        let step = run.grams.len().div_ceil(per_run).max(1);
+        sample.extend(run.grams.iter().step_by(step).copied());
+    }
+    sample.sort_unstable();
+    sample.dedup();
+
+    let mut cuts = Vec::new();
+    if sample.len() >= wanted {
+        for index in 1..wanted {
+            let cut = sample[index * sample.len() / wanted];
+            if cuts.last() != Some(&cut) {
+                cuts.push(cut);
+            }
+        }
+    }
+    let mut ranges = Vec::with_capacity(cuts.len() + 1);
+    let mut low = 0;
+    for cut in cuts {
+        ranges.push((low, Some(cut)));
+        low = cut;
+    }
+    ranges.push((low, None));
+    ranges
+}
+
+fn range_cursors(runs: &[Run], lo: Gram, hi: Option<Gram>) -> Vec<(usize, usize)> {
+    runs.iter()
+        .map(|run| {
+            let start = run.grams.partition_point(|&gram| gram < lo);
+            let end = match hi {
+                Some(hi) => run.grams.partition_point(|&gram| gram < hi),
+                None => run.grams.len(),
+            };
+            (start, end)
+        })
+        .collect()
+}
+
+fn next_gram(runs: &[Run], cursors: &[(usize, usize)]) -> Option<Gram> {
+    let mut min = None;
+    for (index, &(cursor, end)) in cursors.iter().enumerate() {
+        if cursor < end {
+            let gram = runs[index].grams[cursor];
+            if min.is_none_or(|current| gram < current) {
+                min = Some(gram);
+            }
+        }
+    }
+    min
+}
+
+fn count_range(runs: &[Run], lo: Gram, hi: Option<Gram>) -> (usize, u64) {
+    let mut cursors = range_cursors(runs, lo, hi);
+    let mut distinct = 0;
+    let mut postings = 0;
+    while let Some(gram) = next_gram(runs, &cursors) {
+        distinct += 1;
+        for (index, cursor) in cursors.iter_mut().enumerate() {
+            if cursor.0 < cursor.1 && runs[index].grams[cursor.0] == gram {
+                postings += runs[index].starts[cursor.0 + 1] - runs[index].starts[cursor.0];
+                cursor.0 += 1;
+            }
+        }
+    }
+    (distinct, postings)
+}
+
+fn fill_range(
+    runs: &[Run],
+    lo: Gram,
+    hi: Option<Gram>,
+    grams: &mut [Gram],
+    offsets: &mut [u64],
+    postings: &mut [u32],
+    base: u64,
+) {
+    let mut cursors = range_cursors(runs, lo, hi);
+    let mut position = 0;
+    let mut next = base;
+    while let Some(gram) = next_gram(runs, &cursors) {
+        grams[position] = gram;
+        offsets[position] = next;
+        position += 1;
+        for (index, cursor) in cursors.iter_mut().enumerate() {
+            if cursor.0 < cursor.1 && runs[index].grams[cursor.0] == gram {
+                let start = runs[index].starts[cursor.0] as usize;
+                let end = runs[index].starts[cursor.0 + 1] as usize;
+                let first_row = runs[index].first_row;
+                for &row in &runs[index].rows[start..end] {
+                    postings[(next - base) as usize] = first_row + u32::from(row);
+                    next += 1;
+                }
+                cursor.0 += 1;
+            }
+        }
+    }
+}
+
+fn merge_runs(runs: &[Run]) -> (Vec<Gram>, Vec<u64>, Vec<u32>) {
+    let total_postings: u64 = runs.iter().map(|run| run.rows.len() as u64).sum();
+    let ranges = cut_ranges(runs);
+    let counts: Vec<(usize, u64)> = ranges
+        .par_iter()
+        .map(|&(lo, hi)| count_range(runs, lo, hi))
+        .collect();
+    let distinct: usize = counts.iter().map(|&(count, _)| count).sum();
+
+    let mut grams: Vec<Gram> = vec![0; distinct];
+    let mut offsets: Vec<u64> = vec![0; distinct + 1];
+    let mut postings: Vec<u32> = vec![0; total_postings as usize];
+
+    let mut jobs = Vec::with_capacity(ranges.len());
+    let mut base = 0u64;
+    {
+        let mut gram_rest: &mut [Gram] = &mut grams;
+        let mut offset_rest: &mut [u64] = &mut offsets;
+        let mut posting_rest: &mut [u32] = &mut postings;
+        for (&(lo, hi), &(count, count_postings)) in ranges.iter().zip(&counts) {
+            let (gram_slice, rest) = gram_rest.split_at_mut(count);
+            gram_rest = rest;
+            let (offset_slice, rest) = offset_rest.split_at_mut(count);
+            offset_rest = rest;
+            let (posting_slice, rest) = posting_rest.split_at_mut(count_postings as usize);
+            posting_rest = rest;
+            jobs.push((lo, hi, gram_slice, offset_slice, posting_slice, base));
+            base += count_postings;
+        }
+    }
+    jobs.into_par_iter()
+        .for_each(|(lo, hi, gram_slice, offset_slice, posting_slice, base)| {
+            fill_range(runs, lo, hi, gram_slice, offset_slice, posting_slice, base);
+        });
+    // Each range writes the start of its grams; only the trailing boundary is left.
+    offsets[distinct] = total_postings;
+    (grams, offsets, postings)
 }
