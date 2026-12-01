@@ -148,7 +148,7 @@ BAD_VALUES: list[tuple[int, list[str], Any]] = [
     (1, ["source", "reference"], 1),
     (1, ["source", "exact"], 1),
     (1, ["target", "reference"], 2),
-    (1, ["pair", "score"], 1.0),
+    (1, ["target", "score"], 0.1),
     (1, ["pair"], None),
     (2, ["pair"], MATCH),
     (2, ["source", "row"], 3),
@@ -191,4 +191,14 @@ def test_old_files_say_what_to_do(tmp_path: Path) -> None:
     path = tmp_path / "old.tamecache"
     path.write_text('{"index": 0, "source_exposure": 1.0, "bin": "near"}\n', encoding="utf-8")
     with pytest.raises(FormatError, match=r"old\.tamecache.*tame-mt audit"):
+        read_cache(path)
+
+
+@pytest.mark.parametrize("value", ["[" * 100_000 + "]" * 100_000, "9" * 10_000])
+def test_extreme_json_is_rejected(tmp_path: Path, value: str) -> None:
+    path = saved(tmp_path / "run.tamecache")
+    body = path.read_bytes()[: path.read_bytes().rindex(b'{"sha256"')]
+    body = body.replace(b'"index": 0', b'"index": ' + value.encode(), 1)
+    path.write_bytes(body + json.dumps({"sha256": sha256(body).hexdigest()}).encode() + b"\n")
+    with pytest.raises(FormatError, match=r"run\.tamecache"):
         read_cache(path)

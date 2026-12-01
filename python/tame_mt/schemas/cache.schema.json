@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hunterschep/TAME-MT/schemas/cache.schema.json",
+  "title": "TAME-MT segment cache line",
+  "description": "One line of a segment cache. The file has a header, one line per segment, and a footer.",
+  "oneOf": [
+    { "$ref": "#/$defs/header" },
+    { "oneOf": [{ "$ref": "#/$defs/segment" }, { "$ref": "#/$defs/diagnosticSegment" }] },
+    { "$ref": "#/$defs/footer" }
+  ],
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "match": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "row", "reference", "exact"],
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "row": { "type": ["integer", "null"], "minimum": 0 },
+        "reference": { "type": "integer", "minimum": 0 },
+        "exact": { "type": "boolean" }
+      }
+    },
+    "optionalMatch": {
+      "oneOf": [{ "$ref": "#/$defs/match" }, { "type": "null" }]
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ngram_orders",
+        "lowercase",
+        "strip_diacritics",
+        "normalize_punctuation",
+        "far_threshold",
+        "near_threshold",
+        "leak_thresholds",
+        "clean_threshold",
+        "metrics",
+        "bleu_tokenize",
+        "samples",
+        "seed",
+        "confidence",
+        "min_segments"
+      ],
+      "properties": {
+        "ngram_orders": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 6 },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "lowercase": { "type": "boolean" },
+        "strip_diacritics": { "type": "boolean" },
+        "normalize_punctuation": { "type": "boolean" },
+        "far_threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "near_threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "leak_thresholds": {
+          "type": "array",
+          "items": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+          "uniqueItems": true
+        },
+        "clean_threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "metrics": {
+          "type": "array",
+          "items": { "enum": ["bleu", "chrf", "chrf++"] },
+          "uniqueItems": true
+        },
+        "bleu_tokenize": { "type": "string" },
+        "samples": { "type": "integer", "minimum": 0 },
+        "seed": { "type": "integer", "minimum": 0 },
+        "confidence": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "min_segments": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "train_rows",
+        "test_segments",
+        "train_source_hash",
+        "train_target_hash",
+        "test_source_hash",
+        "reference_hashes"
+      ],
+      "properties": {
+        "train_rows": { "type": "integer", "minimum": 0 },
+        "test_segments": { "type": "integer", "minimum": 0 },
+        "train_source_hash": { "$ref": "#/$defs/hash" },
+        "train_target_hash": {
+          "oneOf": [{ "$ref": "#/$defs/hash" }, { "type": "null" }]
+        },
+        "test_source_hash": { "$ref": "#/$defs/hash" },
+        "reference_hashes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/hash" }
+        }
+      }
+    },
+    "header": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "version", "tame_version", "unicode_version", "config", "data", "tm"],
+      "properties": {
+        "format": { "const": "tame-mt-segments" },
+        "version": { "type": "integer", "const": 1 },
+        "tame_version": { "type": "string" },
+        "unicode_version": { "type": "string" },
+        "config": { "$ref": "#/$defs/config" },
+        "data": { "$ref": "#/$defs/data" },
+        "tm": { "enum": ["included", "omitted", "none"] }
+      }
+    },
+    "segment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "source", "target", "pair", "tm"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "source": { "$ref": "#/$defs/optionalMatch" },
+        "target": { "$ref": "#/$defs/optionalMatch" },
+        "pair": { "$ref": "#/$defs/optionalMatch" },
+        "tm": { "type": "string" }
+      }
+    },
+    "diagnosticSegment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "source", "target", "pair"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "source": { "$ref": "#/$defs/optionalMatch" },
+        "target": { "$ref": "#/$defs/optionalMatch" },
+        "pair": { "$ref": "#/$defs/optionalMatch" }
+      }
+    },
+    "footer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/hash" }
+      }
+    }
+  }
+}
