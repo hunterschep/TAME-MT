@@ -53,8 +53,15 @@ class PythonExactSimilarityIndex:
             if score > 0.0:
                 results.append(NeighborResult(index=index, score=score, exact=exact))
         results.sort(key=lambda item: (-item.score, item.index if item.index is not None else -1))
-        if results and results[0].exact:
-            return [results[0]]
+        first_exact = next((item for item in results if item.exact), None)
+        if first_exact is not None:
+            # Like the native index, flag only the lowest exact row and list it first.
+            others = [
+                NeighborResult(index=item.index, score=item.score)
+                for item in results
+                if item is not first_exact
+            ]
+            results = [first_exact, *others]
         return results[:k]
 
     def batch_query_topk(self, texts: list[str], k: int) -> list[list[NeighborResult]]:

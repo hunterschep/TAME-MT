@@ -213,3 +213,36 @@ def _segment(index: int, source_exposure: float, source_exact: bool) -> SegmentE
         pair_exact=None,
         bin="source_exact" if source_exact else "far",
     )
+
+
+def test_duplicate_source_does_not_hide_exact_pair() -> None:
+    # Row 2 is the copied pair. Rows 0 and 1 match only one side and come first.
+    source = "the cat sat on the mat"
+    target = "le chat est assis sur le tapis"
+    exposure = compute_exposure(
+        train_src=["unrelated source line here", source, source],
+        train_tgt=[target, "zzzz qqqq wwww", target],
+        test_src=[source],
+        refs=[[target]],
+        config=ScoreConfig(),
+    )[0]
+
+    assert exposure.pair_exact is True
+    assert exposure.pair_exposure == 1.0
+    assert exposure.pair_nn_index == 2
+
+
+def test_exact_pair_outside_topk_still_scores_one() -> None:
+    source = "thank you very much"
+    target = "merci beaucoup"
+    exposure = compute_exposure(
+        train_src=["something unrelated", source, source, source],
+        train_tgt=[target, "aaaa bbbb", "cccc dddd", target],
+        test_src=[source],
+        refs=[[target]],
+        config=ScoreConfig(index=IndexConfig(topk=1)),
+    )[0]
+
+    assert exposure.pair_exact is True
+    assert exposure.pair_exposure == 1.0
+    assert exposure.pair_nn_index is None

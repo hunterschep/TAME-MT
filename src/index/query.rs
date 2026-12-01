@@ -65,23 +65,34 @@ impl NativeNgramIndex {
             return Vec::new();
         }
 
-        if let Some(index) = self.exact_map.get(&exact_fingerprint(query_norm)) {
-            return vec![(Some(*index), 1.0, true)];
+        let exact_index = self.exact_map.get(&exact_fingerprint(query_norm)).copied();
+        if let (Some(index), 1) = (exact_index, k) {
+            return vec![(Some(index), 1.0, true)];
         }
 
         let query_grams = char_ngram_slices(query_norm, &self.ngram_orders);
         let (query_count, query_ids) = self.query_gram_ids_from_grams(query_grams);
         if query_count == 0 || query_ids.is_empty() {
-            return Vec::new();
+            return exact_index
+                .map(|index| (Some(index), 1.0, true))
+                .into_iter()
+                .collect();
         }
 
-        match mode {
+        let mut results = match mode {
             QueryMode::Exact => self.rank_exact_candidates(query_count, &query_ids, k, workspace),
             QueryMode::Fast => {
                 let intersection_counts = self.candidate_counts_fast(&query_ids);
                 self.rank_fast_candidates(query_count, &query_ids, intersection_counts, k)
             }
+        };
+        // Keep the other neighbors: a later row with the same text can hold the matching pair.
+        if let Some(index) = exact_index {
+            results.retain(|item| item.0 != Some(index));
+            results.insert(0, (Some(index), 1.0, true));
+            results.truncate(k);
         }
+        results
     }
 
     pub(crate) fn query_gram_ids_from_grams(&self, grams: Vec<&[u8]>) -> (usize, Vec<GramId>) {

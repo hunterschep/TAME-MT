@@ -242,8 +242,10 @@ def test_prepare_from_artifacts_reuses_cached_setup_for_later_systems() -> None:
         }
     )
 
-    assert prepared_report.to_dict() == direct_report.to_dict()
-    assert batch_reports["baseline"].to_dict() == direct_report.to_dict()
+    # Peak memory can grow between calls, so compare everything except performance.
+    expected = direct_report.to_dict() | {"performance": None}
+    assert prepared_report.to_dict() | {"performance": None} == expected
+    assert batch_reports["baseline"].to_dict() | {"performance": None} == expected
     assert batch_reports["variant"].system_scores["chrf"] != direct_report.system_scores["chrf"]
 
 

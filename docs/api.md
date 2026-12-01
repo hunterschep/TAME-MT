@@ -288,9 +288,7 @@ must be requested explicitly:
 ```python
 from tame_mt import RetrievalConfig, ScoreConfig
 
-config = ScoreConfig(
-    retrieval=RetrievalConfig(mode="approx", allow_approximate=True)
-)
+config = ScoreConfig(retrieval=RetrievalConfig(mode="approx", allow_approximate=True))
 ```
 
 Configuration dataclasses validate both structure and scalar values at

@@ -174,8 +174,6 @@ def test_native_exact_orders_seeded_unicode_corpus_by_metric_definition() -> Non
             )
             if score > 0
         ][:4]
-        if expected[0][1] == 1.0:
-            expected = [expected[0]]
         assert [(item.index, item.score) for item in native_index.query_topk(query, 4)] == expected
 
 

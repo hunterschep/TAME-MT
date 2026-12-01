@@ -13,6 +13,7 @@ from tame_mt.json_utils import strict_json_dumps, strict_json_loads
 from tame_mt.normalize import normalize_text
 from tame_mt.report import SEGMENT_METADATA_SUFFIX, config_to_dict
 from tame_mt.schema import SCHEMA_VERSION, SegmentExposure, SegmentTMResult
+from tame_mt.version import __version__
 
 SegmentRow = TypeVar("SegmentRow", SegmentExposure, SegmentTMResult)
 VALID_SEGMENT_BINS = frozenset({"source_exact", "near", "medium", "far"})
@@ -188,6 +189,11 @@ def validate_segment_metadata(
         )
     if metadata.get("artifact") != "segment_jsonl":
         raise InputDataError("segment metadata artifact must be 'segment_jsonl'")
+    if metadata.get("tame_version") != __version__:
+        raise InputDataError(
+            f"segment artifact was written by TAME-MT {metadata.get('tame_version')!r}, not "
+            f"{__version__}; re-run the audit so cached scores match this version"
+        )
     signature = metadata.get("signature")
     if not isinstance(signature, str) or not signature:
         raise InputDataError("segment metadata signature must be a non-empty string")
