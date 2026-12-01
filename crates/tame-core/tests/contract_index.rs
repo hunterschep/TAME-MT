@@ -112,6 +112,74 @@ fn rows_past_the_u16_limit_keep_their_numbers() {
     }
 }
 
+const PAIR_LIMIT: usize = 1 << 18;
+const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+fn pseudo_random(seed: u64, length: usize) -> String {
+    let mut state = seed;
+    (0..length)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            char::from(ALPHABET[(state >> 33) as usize % ALPHABET.len()])
+        })
+        .collect()
+}
+
+fn base62(mut value: usize, width: usize) -> String {
+    let mut digits = vec![b'0'; width];
+    for digit in digits.iter_mut().rev() {
+        *digit = ALPHABET[value % ALPHABET.len()];
+        value /= ALPHABET.len();
+    }
+    String::from_utf8(digits).unwrap()
+}
+
+#[test]
+fn merges_more_than_one_pair_batch_per_partition() {
+    // A row of 64 characters has at most 183 n-grams, so 4,000 rows on one thread
+    // need three 2^18-pair batches and the first two batches must be merged.
+    let shared = pseudo_random(7, 44);
+    let rows: Vec<String> = (0..4_000)
+        .map(|row| {
+            let unique = base62(row, 8);
+            format!("{shared}{}{unique}", pseudo_random(row as u64 + 11, 12))
+        })
+        .collect();
+    let settings = Settings::default();
+    let mut counts = Vec::with_capacity(rows.len());
+    for line in &rows {
+        let mut grams = Vec::new();
+        gram_set(line, &settings.orders, &mut grams);
+        counts.push(grams.len());
+    }
+    assert!(
+        counts.iter().all(|&count| count >= 150),
+        "every row needs at least 150 n-grams"
+    );
+    let mut batches = 0;
+    let mut start = 0;
+    while start < counts.len() {
+        let mut pairs = 0;
+        let mut end = start;
+        while end < counts.len() && pairs < PAIR_LIMIT {
+            pairs += counts[end];
+            end += 1;
+        }
+        batches += 1;
+        start = end;
+    }
+    assert!(batches >= 3 && batches % 2 == 1, "{batches} batches");
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let built = pool.install(|| build(&settings, rows.iter().collect(), None).unwrap());
+    assert!(built == index(&settings, &rows, None));
+}
+
 proptest! {
     #![proptest_config(common::cases(300))]
     #[test]

@@ -52,6 +52,38 @@ fn removes_one_leading_bom() {
 }
 
 #[test]
+fn keeps_the_blank_line_after_a_byte_order_mark() {
+    assert_eq!(read("a", b"\xef\xbb\xbf\n").unwrap(), [""]);
+    assert_eq!(read("a", b"\xef\xbb\xbf\n\n").unwrap(), ["", ""]);
+}
+
+#[test]
+fn lines_are_empty_only_without_lines() {
+    use tame_core::Lines;
+
+    assert!(Lines::default().is_empty());
+    let blank: Lines = [""].into_iter().collect();
+    assert_eq!(blank.len(), 1);
+    assert!(!blank.is_empty());
+}
+
+#[test]
+fn reports_a_gzip_path_file_system_error_as_io() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("corpus.gz");
+    std::fs::create_dir(&folder).unwrap();
+    let error = read_lines(&folder).unwrap_err();
+    assert!(
+        matches!(&error, Error::Io(_, source) if source.raw_os_error().is_some()),
+        "{error}"
+    );
+    for bytes in [&b"not gzip"[..], &b""[..]] {
+        let error = read("bad.gz", bytes).unwrap_err();
+        assert!(matches!(&error, Error::Input(_)), "{error}");
+    }
+}
+
+#[test]
 fn reads_gzip_with_several_members() {
     let joined = [gzip("\u{feff}one\ntw".as_bytes()), gzip(b"o\n")].concat();
     assert_eq!(read("a.gz", &joined).unwrap(), ["one", "two"]);

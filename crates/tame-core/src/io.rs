@@ -61,7 +61,10 @@ fn read_all<R: Read>(mut reader: R, path: &Path, gzip: bool) -> Result<Lines> {
 }
 
 fn read_error(path: &Path, gzip: bool, error: std::io::Error) -> Error {
-    if gzip {
+    // A gzip decoder reports bad data without an operating system error. An error
+    // number means that the file system failed instead, as when a directory has a
+    // name ending in .gz.
+    if gzip && error.raw_os_error().is_none() {
         Error::Input(format!(
             "{}: cannot decode gzip data: {error}",
             path.display()

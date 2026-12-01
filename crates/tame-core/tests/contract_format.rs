@@ -259,6 +259,49 @@ fn follows_the_documented_layout() {
 }
 
 #[test]
+fn keeps_layout_padding_for_every_header_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.tameidx");
+    let source = strings(&["abcdef", "", "測試 句子", "abcd"]);
+    let flags = |orders: Vec<u8>, all: bool| Settings {
+        orders,
+        lowercase: all,
+        strip_diacritics: all,
+        normalize_punctuation: all,
+    };
+    let settings = [
+        flags(vec![1], false),
+        flags(vec![1], true),
+        flags(vec![1, 2], false),
+        flags(vec![1, 2], true),
+        flags(vec![1, 2, 3, 4], false),
+        flags(vec![1, 2, 3, 4], true),
+        flags(vec![1, 2, 3, 4, 5, 6], false),
+        flags(vec![1, 2, 3, 4, 5, 6], true),
+    ];
+    let mut residues = std::collections::BTreeSet::new();
+    for item in &settings {
+        let index = index(item, &source, Some(&source));
+        save(&index.view(), &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let header_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let header_end = 48 + header_len;
+        let first = header_end.next_multiple_of(64);
+        assert!(bytes[header_end..first].iter().all(|byte| *byte == 0));
+        let mut parts = raw(&index.source).to_vec();
+        parts.extend(raw(index.target.as_ref().unwrap()));
+        let mut expected = Vec::new();
+        for part in parts {
+            expected.resize(expected.len().next_multiple_of(64), 0);
+            expected.extend(part);
+        }
+        assert_eq!(&bytes[first..], expected.as_slice());
+        residues.insert(header_len % 64);
+    }
+    assert_eq!(residues.len(), settings.len());
+}
+
+#[test]
 fn partial_elements_never_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("partial.tameidx");
