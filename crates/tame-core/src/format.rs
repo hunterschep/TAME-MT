@@ -1,266 +1,409 @@
 //! The `.tameidx` file format.
-use crate::text::UNICODE_VERSION;
-use crate::{Error, Fingerprint, Gram, IndexView, Result, Settings, SideView};
+//!
+//! A file holds a fixed preamble, a JSON header, and 7 aligned sections per side. The
+//! header stores each section's length and hash. Positions are always calculated from
+//! the lengths, so a bad file cannot make sections overlap.
+
+use std::fmt::Display;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::ops::Range;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use bytemuck::Pod;
 use memmap2::Mmap;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::text::UNICODE_VERSION;
+use crate::{Error, Fingerprint, Gram, IndexView, Result, Settings, SideView};
+
 const MAGIC: &[u8; 8] = b"TAMEIDX\0";
 const VERSION: u32 = 1;
 const ALIGN: usize = 64;
 const MAX_HEADER: usize = 1 << 20;
 const PREAMBLE: usize = 48;
-#[rustfmt::skip]
-const NAMES: [&str; 7] = ["grams", "offsets", "postings", "gram_counts", "fingerprints", "text", "ends"];
+const SECTION_COUNT: usize = 7;
+const NAMES: [&str; SECTION_COUNT] = [
+    "grams",
+    "offsets",
+    "postings",
+    "gram_counts",
+    "fingerprints",
+    "text",
+    "ends",
+];
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const ZEROS: [u8; ALIGN] = [0; ALIGN];
 #[cfg(target_endian = "big")]
 compile_error!("TAME-MT indexes store native values in little-endian order");
+
+type Spans = [Range<usize>];
+type Sections = [Section; SECTION_COUNT];
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
     unicode_version: String,
     settings: Settings,
-    file_length: u64,
-    sections: Vec<SectionEntry>,
+    source: Sections,
+    target: Option<Sections>,
 }
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SectionEntry {
-    side: String,
-    name: String,
-    offset: u64,
+struct Section {
     length: u64,
     hash: String,
 }
-type RawSection<'a> = (&'static str, &'static str, &'a [u8]);
-struct MappedSide {
-    sections: [(Range<usize>, blake3::Hash); 7],
-    padding_start: usize,
+
+struct Layout {
+    ranges: Vec<Range<usize>>,
+    header_len: usize,
+    file_length: u64,
 }
+
+impl Layout {
+    fn target(&self) -> Option<&Spans> {
+        (self.ranges.len() > SECTION_COUNT).then(|| &self.ranges[SECTION_COUNT..])
+    }
+}
+
 /// An open index file. Its sections are mapped, not copied.
 pub struct MappedIndex {
     map: Mmap,
-    settings: Settings,
-    source: MappedSide,
-    target: Option<MappedSide>,
+    header: Header,
+    spans: Layout,
 }
-macro_rules! ensure {
-    ($condition:expr, $($message:tt)*) => {
-        if !$condition {
-            return Err(Error::Format(format!($($message)*)));
-        }
-    };
-}
-fn too_large() -> Error {
-    Error::Format("index is too large".into())
-}
+
 fn io_err(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
     move |error| Error::Io(path.display().to_string(), error)
 }
-fn as_usize(value: u64, what: &str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| Error::Format(format!("{what} is too large")))
+
+fn too_large() -> Error {
+    Error::Format("index is too large".into())
 }
-fn as_u64(value: usize, what: &str) -> Result<u64> {
-    u64::try_from(value).map_err(|_| Error::Format(format!("{what} is too long")))
+
+/// Returns `Error::Format` when `ok` is false.
+fn check(ok: bool, message: impl Display) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Format(message.to_string()))
+    }
 }
-fn add(a: usize, b: usize) -> Result<usize> {
-    a.checked_add(b).ok_or_else(too_large)
+
+/// Places the header and every section, aligning each section start to 64 bytes.
+fn layout(header_len: usize, header: &Header) -> Result<Layout> {
+    let start = header_len.checked_add(PREAMBLE).ok_or_else(too_large)?;
+    let mut cursor = start.checked_add(ALIGN - 1).ok_or_else(too_large)? & !(ALIGN - 1);
+    let mut ranges = Vec::with_capacity(2 * SECTION_COUNT);
+    let sides = std::iter::once(&header.source).chain(header.target.iter());
+    for sections in sides {
+        for section in sections {
+            let length = usize::try_from(section.length).map_err(|_| too_large())?;
+            let end = cursor.checked_add(length).ok_or_else(too_large)?;
+            ranges.push(cursor..end);
+            cursor = end.checked_add(ALIGN - 1).ok_or_else(too_large)? & !(ALIGN - 1);
+        }
+    }
+    let length = ranges.last().map_or(cursor, |range| range.end);
+    let file_length = u64::try_from(length).map_err(|_| too_large())?;
+    Ok(Layout {
+        ranges,
+        header_len,
+        file_length,
+    })
 }
-fn bytes<'a>(map: &'a [u8], range: &Range<usize>) -> &'a [u8] {
-    map.get(range.clone()).unwrap_or_default()
-}
-/// Runs after `open` has checked the range, so the fallback cannot hide a bad file.
+
+/// `open` has checked every range and cast. The empty fallback exists only because
+/// `view` cannot return an error; for an opened file it is never taken.
 fn cast<'a, T: Pod>(map: &'a [u8], range: &Range<usize>) -> &'a [T] {
-    bytemuck::try_cast_slice(bytes(map, range)).unwrap_or_default()
+    let bytes = map.get(range.clone()).unwrap_or_default();
+    bytemuck::try_cast_slice(bytes).unwrap_or_default()
 }
-/// Checks the cast that `view` repeats; `Gram` needs 16-byte alignment, which the
-/// 64-byte section starts provide.
-fn check_cast<T: Pod>(map: &[u8], range: &Range<usize>) -> Result<()> {
-    let bytes = bytes(map, range);
-    ensure! { bytes.is_empty() || bytemuck::try_cast_slice::<u8, T>(bytes).is_ok(), "bad section length or alignment" }
+
+/// Builds a view from ranges that `open` has already checked. Every caller passes
+/// exactly `SECTION_COUNT` spans, so the indexing below cannot fail.
+fn side_view<'a>(map: &'a [u8], ranges: &Spans) -> SideView<'a> {
+    SideView {
+        grams: cast(map, &ranges[0]),
+        offsets: cast(map, &ranges[1]),
+        postings: cast(map, &ranges[2]),
+        gram_counts: cast(map, &ranges[3]),
+        fingerprints: cast(map, &ranges[4]),
+        text: map.get(ranges[5].clone()).unwrap_or_default(),
+        ends: cast(map, &ranges[6]),
+    }
+}
+
+impl MappedIndex {
+    /// Opens a file and checks everything except section contents that need a full scan.
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_file(path).map_err(|error| match error {
+            Error::Format(message) => Error::Format(format!("{}: {message}", path.display())),
+            other => other,
+        })
+    }
+
+    fn open_file(path: &Path) -> Result<Self> {
+        let file = File::open(path).map_err(io_err(path))?;
+        let size = file.metadata().map_err(io_err(path))?.len();
+        check(size != 0, "not a TAME-MT index")?;
+        let map = map_file(&file).map_err(io_err(path))?;
+        let (header_len, header) = parse_header(&map)?;
+        let spans = layout(header_len, &header)?;
+        let real = u64::try_from(map.len()).map_err(|_| too_large())?;
+        let ok = real == spans.file_length;
+        check(ok, "index length does not match its sections")?;
+        let source = &spans.ranges[..SECTION_COUNT];
+        check_casts(&map, source, "source")?;
+        let rows = check_lengths(&side_view(&map, source), "source")?;
+        if let Some(target) = spans.target() {
+            check_casts(&map, target, "target")?;
+            let target_rows = check_lengths(&side_view(&map, target), "target")?;
+            check(target_rows == rows, "index sides have different row counts")?;
+        }
+        Ok(Self { map, header, spans })
+    }
+
+    pub fn view(&self) -> IndexView<'_> {
+        let target = self.spans.target();
+        let target = target.map(|spans| side_view(&self.map, spans));
+        let source = &self.spans.ranges[..SECTION_COUNT];
+        IndexView {
+            settings: &self.header.settings,
+            source: side_view(&self.map, source),
+            target,
+        }
+    }
+
+    /// Checks every checksum, every padding byte, and every structural rule.
+    pub fn verify(&self) -> Result<()> {
+        let source = &self.spans.ranges[..SECTION_COUNT];
+        let source_start = PREAMBLE + self.spans.header_len;
+        let target_start = source[SECTION_COUNT - 1].end;
+        let (source, target) = rayon::join(
+            || self.verify_side(&self.header.source, source, source_start, "source"),
+            || match (&self.header.target, self.spans.target()) {
+                (Some(sections), Some(spans)) => {
+                    self.verify_side(sections, spans, target_start, "target")
+                }
+                _ => Ok(()),
+            },
+        );
+        source.and(target)
+    }
+
+    /// Checks one side's padding, checksums, and contents.
+    fn verify_side(
+        &self,
+        sections: &Sections,
+        spans: &Spans,
+        mut at: usize,
+        side: &str,
+    ) -> Result<()> {
+        for (index, span) in spans.iter().enumerate() {
+            let gap = self.map.get(at..span.start);
+            if gap.is_none_or(|gap| gap.iter().any(|&byte| byte != 0)) {
+                return Err(Error::Format(format!(
+                    "padding before {side} {} is not zero",
+                    NAMES[index]
+                )));
+            }
+            at = span.end;
+        }
+        (0..SECTION_COUNT).into_par_iter().try_for_each(|index| {
+            let what = NAMES[index];
+            let expected = blake3::Hash::from_hex(&sections[index].hash);
+            let expected = expected
+                .map_err(|_| Error::Format(format!("{side} {what} checksum is not valid")))?;
+            if expected != blake3::hash(self.map.get(spans[index].clone()).unwrap_or_default()) {
+                return Err(Error::Format(format!(
+                    "{side} {what} checksum does not match"
+                )));
+            }
+            Ok(())
+        })?;
+        let view = side_view(&self.map, spans);
+        let increasing = view.grams.windows(2).all(|pair| pair[0] < pair[1]);
+        check(increasing, format!("{side} grams are not increasing"))?;
+        verify_postings(&view, side)?;
+        verify_text(&view, side)
+    }
+}
+
+/// Parses the preamble and header from the start of a mapped, non-empty file.
+fn parse_header(map: &[u8]) -> Result<(usize, Header)> {
+    let pk = "made by TAME-MT 0.x; rebuild it with `tame-mt index build`";
+    check(!map.starts_with(b"PK"), pk)?;
+    check(map.starts_with(MAGIC), "not a TAME-MT index")?;
+    let truncated = "index file is truncated";
+    check(map.len() >= PREAMBLE, truncated)?;
+    let version = u32::from_le_bytes([map[8], map[9], map[10], map[11]]);
+    let msg = format!("unsupported index version {version}; rebuild it with `tame-mt index build`");
+    check(version == VERSION, msg)?;
+    let raw = u32::from_le_bytes([map[12], map[13], map[14], map[15]]);
+    let header_len = usize::try_from(raw).map_err(|_| too_large())?;
+    let msg = "index header is larger than 1 MiB";
+    check(header_len <= MAX_HEADER, msg)?;
+    let header_end = header_len.checked_add(PREAMBLE).ok_or_else(too_large)?;
+    check(header_end <= map.len(), truncated)?;
+    let header_bytes = &map[PREAMBLE..header_end];
+    let actual = blake3::hash(header_bytes);
+    let msg = "index header checksum mismatch";
+    check(actual.as_bytes().as_slice() == &map[16..PREAMBLE], msg)?;
+    let header: Header = serde_json::from_slice(header_bytes)
+        .map_err(|error| Error::Format(format!("index header is invalid: {error}")))?;
+    let unicode = header.unicode_version == UNICODE_VERSION;
+    let version = &header.unicode_version;
+    let msg = format!(
+        "index uses Unicode {version} but this version needs {UNICODE_VERSION}; \
+         rebuild it with `tame-mt index build`"
+    );
+    check(unicode, msg)?;
+    let settings = header.settings.validate();
+    settings.map_err(|e| Error::Format(format!("index settings: {e}")))?;
+    Ok((header_len, header))
+}
+
+/// Proves that every cast `side_view` performs will succeed. The layout guarantees
+/// alignment, so only a length that is not a whole number of elements can fail.
+fn check_casts(map: &[u8], ranges: &Spans, side: &str) -> Result<()> {
+    for (index, range) in ranges.iter().enumerate() {
+        let ok = match index {
+            0 => castable::<Gram>(map, range),
+            1 | 6 => castable::<u64>(map, range),
+            2 | 3 => castable::<u32>(map, range),
+            4 => castable::<Fingerprint>(map, range),
+            _ => true,
+        };
+        check(ok, format!("{side} {} has a bad length", NAMES[index]))?;
+    }
     Ok(())
 }
-impl MappedSide {
-    fn view<'a>(&'a self, map: &'a [u8]) -> SideView<'a> {
-        SideView {
-            grams: cast(map, &self.sections[0].0),
-            offsets: cast(map, &self.sections[1].0),
-            postings: cast(map, &self.sections[2].0),
-            gram_counts: cast(map, &self.sections[3].0),
-            fingerprints: cast(map, &self.sections[4].0),
-            text: bytes(map, &self.sections[5].0),
-            ends: cast(map, &self.sections[6].0),
-        }
-    }
-    fn verify(&self, map: &[u8], side: &str) -> Result<()> {
-        let mut cursor = self.padding_start;
-        for (index, (range, hash)) in self.sections.iter().enumerate() {
-            let name = NAMES[index];
-            let gap = map.get(cursor..range.start);
-            ensure! { gap.is_some(), "{side} {name} overlaps the previous section" }
-            ensure! { gap.is_some_and(|gap| gap.iter().all(|&byte| byte == 0)), "padding before {side} {name} is not zero" }
-            ensure! { hash == &blake3::hash(bytes(map, range)), "{side} {name} checksum does not match" }
-            cursor = range.end;
-        }
-        verify_side(&self.view(map), side)
-    }
+
+fn castable<T: Pod>(map: &[u8], range: &Range<usize>) -> bool {
+    let bytes = map.get(range.clone()).unwrap_or_default();
+    bytes.is_empty() || bytemuck::try_cast_slice::<u8, T>(bytes).is_ok()
 }
-fn align_up(value: usize) -> Result<usize> {
-    add(value, ALIGN - 1).map(|value| value & !(ALIGN - 1))
-}
-fn layout(header_len: usize, sections: &[RawSection<'_>]) -> Result<(Vec<u64>, u64)> {
-    let mut cursor = align_up(add(PREAMBLE, header_len)?)?;
-    let mut offsets = Vec::with_capacity(sections.len());
-    let mut end = cursor;
-    for (_, _, bytes) in sections {
-        offsets.push(as_u64(cursor, "section offset")?);
-        end = add(cursor, bytes.len())?;
-        cursor = align_up(end)?;
-    }
-    Ok((offsets, as_u64(end, "file length")?))
-}
-fn layout_header(
-    settings: &Settings,
-    raw: &[RawSection<'_>],
-    hashes: &[blake3::Hash],
-) -> Result<(Vec<u64>, Vec<u8>)> {
-    let mut header_len = 0;
-    loop {
-        let (offsets, file_length) = layout(header_len, raw)?;
-        let mut entries = Vec::with_capacity(raw.len());
-        for (index, ((side, name, bytes), hash)) in raw.iter().zip(hashes).enumerate() {
-            entries.push(SectionEntry {
-                side: side.to_string(),
-                name: name.to_string(),
-                offset: offsets[index],
-                length: as_u64(bytes.len(), "section length")?,
-                hash: hash.to_hex().to_string(),
-            });
-        }
-        let header = Header {
-            unicode_version: UNICODE_VERSION.to_string(),
-            settings: settings.clone(),
-            file_length,
-            sections: entries,
-        };
-        let bytes = serde_json::to_vec(&header);
-        let bytes =
-            bytes.map_err(|error| Error::Format(format!("cannot encode header: {error}")))?;
-        if bytes.len() == header_len {
-            ensure! { bytes.len() <= MAX_HEADER, "index header is larger than 1 MiB" }
-            return Ok((offsets, bytes));
-        }
-        header_len = bytes.len();
-    }
-}
-fn side_sections<'a>(side: &'static str, view: &SideView<'a>) -> [RawSection<'a>; 7] {
-    [
-        (side, NAMES[0], bytemuck::cast_slice(view.grams)),
-        (side, NAMES[1], bytemuck::cast_slice(view.offsets)),
-        (side, NAMES[2], bytemuck::cast_slice(view.postings)),
-        (side, NAMES[3], bytemuck::cast_slice(view.gram_counts)),
-        (side, NAMES[4], bytemuck::cast_slice(view.fingerprints)),
-        (side, NAMES[5], view.text),
-        (side, NAMES[6], bytemuck::cast_slice(view.ends)),
-    ]
-}
+
+/// Checks the length relationships that make the per-row sections safe to index.
 fn check_lengths(side: &SideView<'_>, name: &str) -> Result<usize> {
     let rows = side.gram_counts.len();
-    ensure! { side.grams.len().checked_add(1) == Some(side.offsets.len()), "{name} offsets do not match its grams" }
-    ensure! { side.fingerprints.len() == rows && side.ends.len() == rows, "{name} rows disagree" }
+    let ok = side.grams.len().checked_add(1) == Some(side.offsets.len())
+        && side.fingerprints.len() == rows
+        && side.ends.len() == rows;
+    check(ok, format!("{name} section lengths disagree"))?;
     Ok(rows)
 }
-fn check_side(side: &SideView<'_>, name: &str) -> Result<usize> {
-    let rows = check_lengths(side, name)?;
-    ensure! { side.offsets.last() == Some(&as_u64(side.postings.len(), name)?), "{name} offsets do not end at its postings" }
-    let text = as_u64(side.text.len(), name)?;
-    let ends_match = side
-        .ends
-        .last()
-        .map_or(side.text.is_empty(), |&last| last == text);
-    ensure! { ends_match, "{name} ends do not match its text" }
-    Ok(rows)
+
+fn side_sections<'a>(view: SideView<'a>) -> [&'a [u8]; SECTION_COUNT] {
+    [
+        bytemuck::cast_slice(view.grams),
+        bytemuck::cast_slice(view.offsets),
+        bytemuck::cast_slice(view.postings),
+        bytemuck::cast_slice(view.gram_counts),
+        bytemuck::cast_slice(view.fingerprints),
+        view.text,
+        bytemuck::cast_slice(view.ends),
+    ]
 }
-fn temporary_path(path: &Path) -> Result<PathBuf> {
-    let Some(name) = path.file_name() else {
-        let error = io::Error::new(io::ErrorKind::InvalidInput, "path does not name a file");
+
+/// Pairs section lengths with their hashes for the header.
+fn make_sections(parts: &[&[u8]], hashes: &[blake3::Hash]) -> Result<Sections> {
+    let lengths = parts
+        .iter()
+        .map(|part| u64::try_from(part.len()).map_err(|_| too_large()));
+    let lengths: Vec<u64> = lengths.collect::<Result<_>>()?;
+    let hex: Vec<String> = hashes
+        .iter()
+        .map(|hash| hash.to_hex().to_string())
+        .collect();
+    let sections: Vec<Section> = lengths
+        .into_iter()
+        .zip(hex)
+        .map(|(length, hash)| Section { length, hash })
+        .collect();
+    sections
+        .try_into()
+        .map_err(|_| Error::Format("wrong section count".into()))
+}
+
+fn write_bytes(file: &mut File, bytes: &[u8], path: &str) -> Result<()> {
+    file.write_all(bytes)
+        .map_err(|e| Error::Io(path.to_string(), e))
+}
+
+#[allow(unsafe_code)]
+fn map_file(file: &File) -> io::Result<Mmap> {
+    // SAFETY: the mapping is read only, and this crate never changes a saved file in
+    // place. The remaining risk is another process changing or truncating the file while
+    // it is mapped. That cannot be prevented here and could return wrong data or crash.
+    unsafe { Mmap::map(file) }
+}
+
+/// Writes an index. The destination is replaced only after a complete write.
+pub fn save(index: &IndexView<'_>, path: &Path) -> Result<()> {
+    let rows = check_lengths(&index.source, "source")?;
+    if let Some(target) = index.target {
+        let target_rows = check_lengths(&target, "target")?;
+        check(target_rows == rows, "index sides have different row counts")?;
+    }
+    let mut parts = side_sections(index.source).to_vec();
+    parts.extend(index.target.map(side_sections).unwrap_or_default());
+    let hashes: Vec<blake3::Hash> = parts.par_iter().map(|part| blake3::hash(part)).collect();
+    let target = index.target;
+    let target = target.map(|_| make_sections(&parts[SECTION_COUNT..], &hashes[SECTION_COUNT..]));
+    let target = target.transpose()?;
+    let header = Header {
+        unicode_version: UNICODE_VERSION.to_string(),
+        settings: index.settings.clone(),
+        source: make_sections(&parts[..SECTION_COUNT], &hashes[..SECTION_COUNT])?,
+        target,
+    };
+    let header_bytes = serde_json::to_vec(&header)
+        .map_err(|error| Error::Format(format!("cannot encode index header: {error}")))?;
+    let msg = "index header is larger than 1 MiB";
+    check(header_bytes.len() <= MAX_HEADER, msg)?;
+    let layout = layout(header_bytes.len(), &header)?;
+    write_atomically(path, &header_bytes, &layout, &parts)
+}
+
+fn write_atomically(path: &Path, header: &[u8], layout: &Layout, parts: &[&[u8]]) -> Result<()> {
+    let Some(file_name) = path.file_name() else {
+        let error = io::Error::from(io::ErrorKind::InvalidInput);
         return Err(Error::Io(path.display().to_string(), error));
     };
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut temp = OsString::from(".");
-    temp.push(name);
-    temp.push(format!(".tmp.{}.{unique}", std::process::id()));
-    Ok(path.with_file_name(temp))
-}
-fn write_bytes(file: &mut File, bytes: &[u8], path: &str) -> Result<()> {
-    file.write_all(bytes)
-        .map_err(|error| Error::Io(path.to_string(), error))
-}
-fn write_file(
-    temp: &Path,
-    destination: &Path,
-    start: &[u8],
-    header: &[u8],
-    offsets: &[u64],
-    sections: &[RawSection<'_>],
-) -> Result<()> {
-    let path = destination.display().to_string();
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    let mut file = options
-        .open(temp)
-        .map_err(|error| Error::Io(path.clone(), error))?;
-    write_bytes(&mut file, start, &path)?;
-    write_bytes(&mut file, header, &path)?;
-    let mut cursor = add(PREAMBLE, header.len())?;
-    for ((_, _, bytes), &offset) in sections.iter().zip(offsets) {
-        let offset = as_usize(offset, "section offset")?;
-        let gap = offset.checked_sub(cursor).ok_or_else(too_large)?;
-        let zeros = ZEROS.get(..gap).ok_or_else(too_large)?;
-        write_bytes(&mut file, zeros, &path)?;
-        write_bytes(&mut file, bytes, &path)?;
-        cursor = add(offset, bytes.len())?;
-    }
-    file.flush()
-        .map_err(|error| Error::Io(path.clone(), error))?;
-    file.sync_all().map_err(|error| Error::Io(path, error))
-}
-/// Writes an index. The destination is replaced only after a complete write.
-pub fn save(index: &IndexView<'_>, path: &Path) -> Result<()> {
-    let rows = check_side(&index.source, "source")?;
-    if let Some(target) = index.target.as_ref()
-        && check_side(target, "target")? != rows
-    {
-        return Err(Error::Format(
-            "index sides have different row counts".into(),
-        ));
-    }
-    let mut raw = side_sections("source", &index.source).to_vec();
-    if let Some(target) = index.target.as_ref() {
-        raw.extend(side_sections("target", target));
-    }
-    let hashes: Vec<_> = raw
-        .par_iter()
-        .map(|(_, _, bytes)| blake3::hash(bytes))
-        .collect();
-    let (offsets, header) = layout_header(index.settings, &raw, &hashes)?;
-    let mut start = MAGIC.to_vec();
-    start.extend_from_slice(&VERSION.to_le_bytes());
-    start.extend_from_slice(
-        &u32::try_from(header.len())
-            .map_err(|_| too_large())?
-            .to_le_bytes(),
-    );
-    start.extend_from_slice(blake3::hash(&header).as_bytes());
-    let temp = temporary_path(path)?;
-    if let Err(error) = write_file(&temp, path, &start, &header, &offsets, &raw) {
+    let pid = std::process::id();
+    let file_name = file_name.to_string_lossy();
+    let name = format!(".{file_name}.{pid}.{unique}.tmp");
+    let temp = path.with_file_name(name);
+    let display = path.display().to_string();
+    let written = (|| -> Result<()> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let opened = options.open(&temp);
+        let mut file = opened.map_err(|e| Error::Io(display.clone(), e))?;
+        write_bytes(&mut file, MAGIC, &display)?;
+        write_bytes(&mut file, &VERSION.to_le_bytes(), &display)?;
+        let header_len = u32::try_from(header.len()).map_err(|_| too_large())?;
+        write_bytes(&mut file, &header_len.to_le_bytes(), &display)?;
+        write_bytes(&mut file, blake3::hash(header).as_bytes(), &display)?;
+        write_bytes(&mut file, header, &display)?;
+        let mut cursor = header.len().checked_add(PREAMBLE).ok_or_else(too_large)?;
+        for (range, part) in layout.ranges.iter().zip(parts) {
+            let gap = range.start.checked_sub(cursor).ok_or_else(too_large)?;
+            write_bytes(&mut file, ZEROS.get(..gap).ok_or_else(too_large)?, &display)?;
+            write_bytes(&mut file, part, &display)?;
+            cursor = range.end;
+        }
+        file.flush().map_err(|e| Error::Io(display.clone(), e))?;
+        file.sync_all().map_err(|e| Error::Io(display.clone(), e))
+    })();
+    if let Err(error) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
@@ -269,181 +412,57 @@ pub fn save(index: &IndexView<'_>, path: &Path) -> Result<()> {
         Error::Io(path.display().to_string(), error)
     })
 }
-fn fill(file: &mut File, buffer: &mut [u8], path: &Path) -> Result<usize> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match file.read(&mut buffer[filled..]) {
-            Ok(0) => break,
-            Ok(count) => filled += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(io_err(path)(error)),
-        }
-    }
-    Ok(filled)
-}
-fn read_full(file: &mut File, buffer: &mut [u8], path: &Path) -> Result<()> {
-    file.read_exact(buffer).map_err(|error| match error.kind() {
-        io::ErrorKind::UnexpectedEof => Error::Format("index file is truncated".into()),
-        _ => io_err(path)(error),
-    })
-}
-#[allow(unsafe_code)]
-fn map_file(file: &File) -> io::Result<Mmap> {
-    // SAFETY: the mapping is read only. Another process can still change or truncate
-    // the file while it is mapped, so a read can return garbage or fault; the file is
-    // untrusted and that race cannot be prevented here.
-    unsafe { Mmap::map(file) }
-}
-fn map_side(
-    map: &[u8],
-    entries: &[SectionEntry],
-    side: &str,
-    previous_end: &mut usize,
-) -> Result<MappedSide> {
-    let padding_start = *previous_end;
-    let mut sections = Vec::with_capacity(7);
-    for (index, entry) in entries.iter().enumerate() {
-        ensure! { entry.side == side && NAMES.get(index) == Some(&entry.name.as_str()), "bad section order at {side} {index}" }
-        let offset = as_usize(entry.offset, "section offset")?;
-        let length = as_usize(entry.length, "section length")?;
-        let end = offset.checked_add(length);
-        let fits = end
-            .is_some_and(|end| end <= map.len() && offset % ALIGN == 0 && offset >= *previous_end);
-        ensure! { fits, "{side} {} is misplaced", entry.name }
-        let end = end.ok_or_else(too_large)?;
-        let range = offset..end;
-        match index {
-            0 => check_cast::<Gram>(map, &range)?,
-            1 | 6 => check_cast::<u64>(map, &range)?,
-            2 | 3 => check_cast::<u32>(map, &range)?,
-            4 => check_cast::<Fingerprint>(map, &range)?,
-            _ => {}
-        }
-        let hash = blake3::Hash::from_hex(&entry.hash);
-        let hash =
-            hash.map_err(|_| Error::Format(format!("{side} {} has a bad hash", entry.name)))?;
-        *previous_end = end;
-        sections.push((range, hash));
-    }
-    let sections = sections.try_into();
-    let sections = sections.map_err(|_| Error::Format("wrong number of sections".into()))?;
-    Ok(MappedSide {
-        sections,
-        padding_start,
-    })
-}
-impl MappedIndex {
-    /// Opens a file and checks everything except section contents that need a full scan.
-    pub fn open(path: &Path) -> Result<Self> {
-        let mut file = File::open(path).map_err(io_err(path))?;
-        let actual_length = file.metadata().map_err(io_err(path))?.len();
-        let mut magic = [0u8; MAGIC.len()];
-        let filled = fill(&mut file, &mut magic, path)?;
-        if filled >= 2 && magic[..2] == *b"PK" {
-            return Err(Error::Format(
-                "this is a TAME-MT 0.x index; rebuild with `tame-mt index build`".into(),
-            ));
-        }
-        ensure! { filled == MAGIC.len() && &magic == MAGIC, "not a TAME-MT index" }
-        let mut raw = [0u8; 4];
-        read_full(&mut file, &mut raw, path)?;
-        let version = u32::from_le_bytes(raw);
-        ensure! { version == VERSION, "unsupported index version {version}; rebuild with `tame-mt index build`" }
-        read_full(&mut file, &mut raw, path)?;
-        let header_len = as_usize(u64::from(u32::from_le_bytes(raw)), "header length")?;
-        ensure! { header_len <= MAX_HEADER, "index header is larger than 1 MiB" }
-        let mut header_hash = [0u8; 32];
-        read_full(&mut file, &mut header_hash, path)?;
-        let header_end = add(PREAMBLE, header_len)?;
-        ensure! { as_u64(header_end, "header")? <= actual_length, "index file is truncated" }
-        let mut header_bytes = vec![0u8; header_len];
-        read_full(&mut file, &mut header_bytes, path)?;
-        ensure! { blake3::hash(&header_bytes).as_bytes() == &header_hash, "index header checksum does not match" }
-        let header: Header = serde_json::from_slice(&header_bytes)
-            .map_err(|error| Error::Format(format!("index header is invalid: {error}")))?;
-        ensure! { header.unicode_version == UNICODE_VERSION, "index uses Unicode {} not {UNICODE_VERSION}; rebuild with `tame-mt index build`", header.unicode_version }
-        header
-            .settings
-            .validate()
-            .map_err(|e| Error::Format(format!("bad settings: {e}")))?;
-        ensure! { header.file_length == actual_length, "index is {actual_length} bytes, header says {}", header.file_length }
-        let count = header.sections.len();
-        ensure! { count == 7 || count == 14, "header lists {count} sections, expected 7 or 14" }
-        let (source_entries, target_entries) = header.sections.split_at(7);
-        let map = map_file(&file).map_err(io_err(path))?;
-        let mut previous_end = header_end;
-        let source = map_side(&map, source_entries, "source", &mut previous_end)?;
-        let target =
-            (count == 14).then(|| map_side(&map, target_entries, "target", &mut previous_end));
-        let target = target.transpose()?;
-        let source_rows = check_lengths(&source.view(&map), "source")?;
-        let target_rows = match &target {
-            Some(target) => check_lengths(&target.view(&map), "target")?,
-            None => source_rows,
-        };
-        ensure! { source_rows == target_rows, "index sides have different row counts" }
-        ensure! { previous_end == map.len() && as_u64(map.len(), "file")? == actual_length, "index file has bytes after its sections" }
-        Ok(Self {
-            map,
-            settings: header.settings,
-            source,
-            target,
-        })
-    }
-    pub fn view(&self) -> IndexView<'_> {
-        let map: &[u8] = &self.map;
-        IndexView {
-            settings: &self.settings,
-            source: self.source.view(map),
-            target: self.target.as_ref().map(|side| side.view(map)),
-        }
-    }
-    /// Checks every checksum and every structural rule.
-    pub fn verify(&self) -> Result<()> {
-        let map: &[u8] = &self.map;
-        let (source, target) = rayon::join(
-            || self.source.verify(map, "source"),
-            || {
-                self.target
-                    .as_ref()
-                    .map_or(Ok(()), |target| target.verify(map, "target"))
-            },
-        );
-        source.and(target)
-    }
-}
-fn verify_side(side: &SideView<'_>, name: &str) -> Result<()> {
-    ensure! { side.grams.windows(2).all(|pair| pair[0] < pair[1]), "{name} grams are not strictly increasing" }
-    let postings = as_u64(side.postings.len(), name)?;
-    ensure! { side.offsets.first() == Some(&0) && side.offsets.last() == Some(&postings), "{name} offsets do not span the postings" }
+
+fn verify_postings(side: &SideView<'_>, name: &str) -> Result<()> {
+    let postings = u64::try_from(side.postings.len()).map_err(|_| too_large())?;
+    let span = side.offsets.first() == Some(&0) && side.offsets.last() == Some(&postings);
+    check(span, format!("{name} offsets do not span the postings"))?;
     let rows = side.gram_counts.len();
-    let mut counts: Vec<u64> = Vec::new();
-    ensure! { counts.try_reserve_exact(rows).is_ok(), "{name} has too many rows" }
+    let mut counts = Vec::new();
+    let reserved = counts.try_reserve_exact(rows).is_ok();
+    check(reserved, format!("{name} has too many rows"))?;
     counts.resize(rows, 0);
-    for (gram, _) in side.grams.iter().enumerate() {
-        let (start, end) = (side.offsets[gram], side.offsets[gram + 1]);
-        let (start, end) = (as_usize(start, name)?, as_usize(end, name)?);
-        ensure! { start < end && end <= side.postings.len(), "{name} offsets for gram {gram} are bad" }
-        ensure! { side.postings[start..end].windows(2).all(|pair| pair[0] < pair[1]), "{name} postings for gram {gram} are not increasing" }
-        for &row in &side.postings[start..end] {
-            let index = as_usize(u64::from(row), name)?;
-            ensure! { index < rows, "{name} row {row} is out of range" }
-            counts[index] += 1;
+    // open checked offsets.len() == grams.len() + 1.
+    for pair in side.offsets.windows(2) {
+        let start = usize::try_from(pair[0]).map_err(|_| too_large())?;
+        let end = usize::try_from(pair[1]).map_err(|_| too_large())?;
+        let Some(rows_here) = side.postings.get(start..end).filter(|_| start < end) else {
+            return Err(Error::Format(format!("{name} offsets are invalid")));
+        };
+        if rows_here.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(Error::Format(format!("{name} postings are not increasing")));
+        }
+        for &row in rows_here {
+            let index = usize::try_from(row).map_err(|_| too_large())?;
+            let Some(count) = counts.get_mut(index) else {
+                return Err(Error::Format(format!("{name} row {row} is out of range")));
+            };
+            *count += 1;
         }
     }
-    for (row, (&count, &expected)) in counts.iter().zip(side.gram_counts.iter()).enumerate() {
-        ensure! { count == u64::from(expected), "{name} gram_counts for row {row} is {expected} but has {count} postings" }
+    let wrong = (0..rows).find(|&row| counts[row] != u64::from(side.gram_counts[row]));
+    if let Some(row) = wrong {
+        return Err(Error::Format(format!(
+            "{name} n-gram count for row {row} is wrong"
+        )));
     }
-    let text = as_u64(side.text.len(), name)?;
-    ensure! { side.ends.last().is_some_and(|&last| last == text) || (side.ends.is_empty() && side.text.is_empty()), "{name} ends do not end at the text length" }
-    let mut start = 0usize;
-    for (row, &end) in side.ends.iter().enumerate() {
-        let end = as_usize(end, name)?;
-        let line = side
-            .text
-            .get(start..end)
-            .and_then(|line| std::str::from_utf8(line).ok());
-        ensure! { line.is_some(), "{name} ends decrease or text at {row} is not UTF-8" }
+    Ok(())
+}
+
+fn verify_text(side: &SideView<'_>, name: &str) -> Result<()> {
+    let text = u64::try_from(side.text.len()).map_err(|_| too_large())?;
+    let ends = side.ends.last().is_some_and(|&last| last == text);
+    let empty = side.ends.is_empty() && side.text.is_empty();
+    let msg = format!("{name} ends do not end at the text length");
+    check(ends || empty, msg)?;
+    let mut start = 0;
+    for &end in side.ends {
+        let end = usize::try_from(end).map_err(|_| too_large())?;
+        let line = side.text.get(start..end);
+        let line = line.ok_or_else(|| Error::Format(format!("{name} ends decrease")))?;
+        if std::str::from_utf8(line).is_err() {
+            return Err(Error::Format(format!("{name} text is not UTF-8")));
+        }
         start = end;
     }
     Ok(())
