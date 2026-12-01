@@ -1,30 +1,22 @@
-[package]
-name = "tame-mt-native"
-version = "0.3.0"
-edition = "2021"
+[workspace]
+members = ["crates/tame-core", "crates/tame-py"]
+resolver = "3"
+
+[workspace.package]
+version = "1.0.0-rc.1"
+edition = "2024"
+rust-version = "1.88"
 license = "MIT"
-description = "Native nearest-neighbor backend for TAME-MT"
-homepage = "https://github.com/hunterschep/TAME-MT"
 repository = "https://github.com/hunterschep/TAME-MT"
-documentation = "https://github.com/hunterschep/TAME-MT#readme"
-exclude = [
-    ".mypy_cache/**",
-    ".pytest_cache/**",
-    ".ruff_cache/**",
-    "demo_runs/**",
-    "dist/**",
-    "target/**",
-    "**/__pycache__/**",
-    "*.so",
-]
 
-[lib]
-name = "tame_mt_native"
-crate-type = ["cdylib"]
+[workspace.lints.rust]
+unsafe_code = "deny"
 
-[dependencies]
-blake3 = "1.8"
-pyo3 = "0.29.0"
-rayon = "1.10"
-rmp-serde = "1.3"
-serde = { version = "1.0", features = ["derive"] }
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1
