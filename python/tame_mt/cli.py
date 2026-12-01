@@ -27,14 +27,11 @@ _PROGRAM = "tame-mt"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-    if args.command is None:
-        parser.print_help()
-        return 0
-    handler: Callable[[argparse.Namespace], int] = args.handler
     try:
-        return handler(args)
+        status = _run(argv)
+    except SystemExit as error:
+        # argparse exits after --help, --version, or a usage error.
+        status = error.code if isinstance(error.code, int) else 0
     except BrokenPipeError:
         _silence_stdout()
         return 0
@@ -44,6 +41,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         message = _os_message(error) if isinstance(error, OSError) else str(error)
         print(f"{_PROGRAM}: error: {message}", file=sys.stderr)
         return 2
+    try:
+        # Buffered help and version output can fail only here, so flush before exiting.
+        sys.stdout.flush()
+    except BrokenPipeError:
+        _silence_stdout()
+        return 0
+    return status
+
+
+def _run(argv: Sequence[str] | None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 0
+    handler: Callable[[argparse.Namespace], int] = args.handler
+    return handler(args)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -176,6 +190,8 @@ def _run_analysis(args: argparse.Namespace) -> int:
         found = read_cache(cache)
         config = replace(found.config, **changes)
         check_settings(config, found.config, "cache")
+        # The files written below must record the settings this run reports with.
+        found = replace(found, config=config)
     else:
         source = read_lines(args.test_src)
         if args.index is not None:
@@ -323,14 +339,37 @@ def _check_paths(
     inputs: Sequence[tuple[str, str | None]], outputs: Sequence[tuple[str, str | None]]
 ) -> None:
     """Make sure that no output would replace an input or another output."""
-    used = {Path(path).resolve(): option for option, path in inputs if path is not None}
+    known = [(option, Path(path)) for option, path in inputs if path is not None]
     for option, path in outputs:
         if path is None:
             continue
-        resolved = Path(path).resolve()
-        if resolved in used:
-            raise TameError(f"{option} and {used[resolved]} name the same file: {path}")
-        used[resolved] = option
+        candidate = Path(path)
+        for other, existing in known:
+            if _same_file(candidate, existing):
+                raise TameError(f"{option} and {other} name the same file: {path}")
+        known.append((option, candidate))
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    """Report whether two names would reach the same file."""
+    if first.resolve() == second.resolve():
+        return True
+    first_exists, second_exists = first.exists(), second.exists()
+    if first_exists and second_exists:
+        try:
+            return os.path.samefile(first, second)
+        except FileNotFoundError:
+            return False
+    # Only names that do not exist yet can still collide, because an existing one
+    # was compared above. Folders that ignore case make such names one file.
+    # Probing for that would create a file, so assume case folding on macOS and
+    # Windows, whose filesystems usually ignore case, and not on other systems.
+    return (
+        not first_exists
+        and not second_exists
+        and sys.platform in ("darwin", "win32")
+        and str(first.resolve()).casefold() == str(second.resolve()).casefold()
+    )
 
 
 def _write_text(path: Path, text: str) -> None:

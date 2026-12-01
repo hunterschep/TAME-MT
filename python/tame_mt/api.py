@@ -197,7 +197,9 @@ def score(
 
     tm = scored.pop(TM, None)
     signatures = {metric.name: metric.signature for metric in metrics}
-    has_pair = any(item.pair for item in audit.segments)
+    # Pair exposure is available with training targets and references, even when
+    # every value is undefined, as with only blank references.
+    has_pair = audit.data.train_target_hash is not None and bool(audit.data.reference_hashes)
     results = tuple(
         _result(audit, name, items, tm or {}, groups, has_pair) for name, items in scored.items()
     )
@@ -209,12 +211,8 @@ def score(
         metric_signatures=signatures,
         data=audit.data,
         source=_summary([item.source for item in audit.segments], config),
-        target=_summary([item.target for item in audit.segments], config)
-        if audit.data.train_target_hash and audit.data.reference_hashes
-        else None,
-        pair=_summary([item.pair for item in audit.segments], config)
-        if audit.data.train_target_hash and audit.data.reference_hashes
-        else None,
+        target=_summary([item.target for item in audit.segments], config) if has_pair else None,
+        pair=_summary([item.pair for item in audit.segments], config) if has_pair else None,
         tm=None if tm is None else _result(audit, TM, tm, {}, groups, has_pair),
         systems=results,
         comparisons=_compare(scored, config),
@@ -233,7 +231,7 @@ def _check_inputs(
     hashes = tuple(_native.hash_lines(list(lines)) for lines in references)
     if hashes != audit.data.reference_hashes and (references or systems):
         raise InputError("the references differ from the ones used for the audit")
-    if TM in systems:
+    if any(name.strip() == TM for name in systems):
         raise InputError(f"{TM!r} is reserved for the translation-memory baseline")
     size = audit.data.test_segments
     for name, lines in systems.items():
@@ -411,7 +409,8 @@ def _warnings(
     blank = sum(1 for item in audit.segments if item.source is None)
     if blank:
         messages.append(
-            f"{blank} test sources are blank. They count in corpus scores but not in exposure."
+            f"{blank} test sources are blank. "
+            "They have no source or pair exposure and are in no bin."
         )
     for name in (*BINS, "clean"):
         count = len(groups[name])

@@ -12,7 +12,7 @@ Config(*, ngram_orders=(3, 4, 5), lowercase=False, strip_diacritics=False,
        seed=12345, confidence=0.95, min_segments=30)
 ```
 
-A frozen dataclass of every value-changing setting. Invalid values raise `ConfigError`. The first four fields are exposure settings, which a reused `Index` must match.
+A frozen dataclass of every value-changing setting. Invalid values raise `ConfigError`; `samples` must be between 0 and 100,000. The first four fields are exposure settings, which a reused `Index` must match.
 
 ## Files and indexes
 

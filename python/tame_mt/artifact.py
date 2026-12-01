@@ -118,6 +118,10 @@ def _keys(value: object, names: Any, where: str) -> dict[str, Any]:
 
 
 def _one(value: object, kind: Any, where: str) -> Any:
+    if kind is str and type(value) is str:
+        # A JSON escape can hold a lone surrogate, which no UTF-8 file can store.
+        _need(_encodable(value), where, "must be valid UTF-8")
+        return value
     if kind in (int, str, bool, list) and type(value) is kind:
         return value
     if kind == "share" and (type(value) is int or type(value) is float):
@@ -126,6 +130,14 @@ def _one(value: object, kind: Any, where: str) -> Any:
     if kind == "hash" and type(value) is str and len(value) == 64 and set(value) <= _HEX:
         return value
     raise FormatError(f"{where}: must be {kind.__name__ if isinstance(kind, type) else kind}")
+
+
+def _encodable(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _header(value: object, where: str) -> tuple[Config, str, DataInfo, str]:

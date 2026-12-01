@@ -16,6 +16,7 @@ FloatArray = NDArray[np.float64]
 BINS = ("exact", "near", "medium", "far")
 METRICS = ("bleu", "chrf", "chrf++")
 MAX_ORDER = 6
+MAX_SAMPLES = 100_000
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -66,8 +67,10 @@ class Config:
             raise ConfigError("clean_threshold must be above 0 and at most 1")
         if len(set(self.metrics)) != len(self.metrics) or not set(self.metrics) <= set(METRICS):
             raise ConfigError(f"metrics must be unique values from: {', '.join(METRICS)}")
-        if not _is_int(self.samples, 0) or not _is_int(self.seed, 0):
-            raise ConfigError("samples and seed must be integers of at least 0")
+        if not _is_int(self.samples, 0, MAX_SAMPLES):
+            raise ConfigError(f"samples must be an integer from 0 to {MAX_SAMPLES}")
+        if not _is_int(self.seed, 0):
+            raise ConfigError("seed must be an integer of at least 0")
         if not _is_share(self.confidence) or self.confidence == 1:
             raise ConfigError("confidence must be between 0 and 1")
         if not _is_int(self.min_segments, 1):

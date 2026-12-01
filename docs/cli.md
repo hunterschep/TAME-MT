@@ -51,7 +51,7 @@ An output may not replace an input or another output; the command fails first. F
 | `--leak-thresholds LIST` | Default `0.7,0.85,0.95`. |
 | `--clean-threshold NUMBER` | Default `0.85`. |
 | `--bleu-tokenize NAME` | Default `13a`. |
-| `--bootstrap N` | Samples, or 0 for none; default `1000`. |
+| `--bootstrap N` | Samples, at most 100000, or 0 for none; default `1000`. |
 | `--json-out FILE` | JSON report. |
 | `--cache-out FILE` | Cache; contains training text. |
 | `--segments-out FILE` | Segments without text. |
