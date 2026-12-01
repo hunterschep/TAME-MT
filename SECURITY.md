@@ -1,58 +1,40 @@
-# Security And Privacy
+# Security and privacy
 
-TAME-MT runs locally and does not send data to remote services.
+## Supported versions
 
-## Reporting Security Issues
+Security fixes go to the latest 1.x release. Earlier 0.x releases are not
+supported.
 
-Please report vulnerabilities privately through GitHub security advisories for
-the repository when available. If that is not available, contact the maintainer
-directly before opening a public issue.
+| Version | Supported |
+| --- | --- |
+| 1.x | yes |
+| <1.0 | no |
 
-## Data Handling
+## Reporting
 
-Training corpora can contain sensitive, licensed, community-owned, or otherwise
-restricted text. TAME-MT's default behavior avoids printing nearest-neighbor
-training examples and avoids including raw segment text in JSONL diagnostics.
+Report vulnerabilities privately through GitHub security advisories:
+<https://github.com/hunterschep/TAME-MT/security/advisories/new>. Do not open a
+public issue. Include the version, platform, and a minimal reproduction.
 
-The following flags can write raw text and should be used only when appropriate:
+## Trust model
 
-```bash
---include-source-text
---include-reference-text
---include-hyp-text
---include-neighbor-text
-```
+TAME-MT runs locally and never uses the network.
 
-`--include-neighbor-text` can write raw training text.
+Reading a cache checks its whole contents, including its checksum.
 
-Segment JSONL contains TM baseline hypotheses by default. A TM hypothesis is a
-training-target sentence copied from the nearest training-source neighbor, so it
-may reveal training-target text even when `--include-neighbor-text` is not used.
-Use `--no-tm-text-in-segments` for privacy-safer exposure diagnostics. Those
-artifacts intentionally cannot be used by `score-cached`, because cached
-TM-BLEU requires the original TM hypotheses.
+Opening an index checks only its header and section sizes, so large files open
+quickly. **Opening does not check the section checksums.** A damaged index can open and
+give wrong results. Searching it never reads outside the file. Run
+`tame-mt index verify` to check every byte.
 
-## Untrusted Artifacts
+Neither check proves who made a file, because files are not signed. Do not let another
+program change an index while TAME-MT has it open. That can give wrong results or crash
+the process.
 
-Treat `.tameidx`, segment JSONL, and segment metadata files from unknown sources
-as untrusted inputs. Prefer rebuilding index bundles from trusted training text.
+Indexes, caches, and `--tm-out` files can contain training text, including
+community-controlled text. The JSON report and `--segments-out` diagnostics do
+not contain corpus text. Get permission before sharing a file that may contain
+training text, and delete files you no longer need.
 
-TAME-MT validates `.tameidx` archives before native deserialization:
-
-- unexpected or duplicate ZIP members are rejected;
-- manifest-declared native member sizes must match the ZIP entries;
-- native index, exact-key, training-text, manifest, and total uncompressed sizes
-  have hard caps;
-- suspicious compression ratios are rejected to limit zip-bomb-style inputs;
-- unsupported bundle and native-index schema versions fail closed.
-
-Segment JSONL and sidecar metadata use strict JSON parsing. Non-standard
-`NaN`/`Infinity` tokens, duplicate object keys, non-finite numbers, duplicate
-segment indices, missing segment indices, config drift, reference hash
-mismatches, TM-hypothesis hash mismatches, and missing current sidecar metadata
-are rejected before cached scoring. `--allow-unsafe-no-metadata` exists only for
-trusted legacy artifacts whose provenance has been verified outside TAME-MT.
-
-These checks are designed to keep accidental or malicious artifacts from
-silently corrupting reports or exhausting memory. They are not a reason to
-publish private training text in index bundles or raw-text segment reports.
+Treat files from other people as untrusted. Rebuild from training text you trust
+when you can.
