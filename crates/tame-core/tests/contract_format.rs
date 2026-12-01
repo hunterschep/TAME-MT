@@ -8,7 +8,7 @@ use tame_core::format::{MappedIndex, save};
 use tame_core::{Error, Index, Settings};
 
 fn sample(has_target: bool) -> Index {
-    let source = strings(&["abcdef", "", "測試 句子", "x"]);
+    let source = strings(&["abcdef", "", "測試 句子", "abcd"]);
     let target = strings(&["uvwxyz", "é", "", "abcdef"]);
     index(&Settings::default(), &source, has_target.then_some(&target))
 }
@@ -174,5 +174,188 @@ fn verify_finds_bad_structure_even_with_valid_checksums() {
             matches!(result, Err(Error::Format(_))),
             "edit {number}: {result:?}"
         );
+    }
+}
+
+/// Writes a file from raw sections, following the documented layout. Unlike `save`, it
+/// accepts bad values and gives them valid checksums.
+fn write_raw(path: &Path, sides: &[[Vec<u8>; 7]]) {
+    let section = |bytes: &Vec<u8>| {
+        serde_json::json!({
+            "length": bytes.len(),
+            "hash": blake3::hash(bytes).to_hex().to_string(),
+        })
+    };
+    let side = |index: usize| {
+        sides
+            .get(index)
+            .map(|side| side.iter().map(section).collect::<Vec<_>>())
+    };
+    let header = serde_json::json!({
+        "unicode_version": tame_core::text::UNICODE_VERSION,
+        "settings": Settings::default(),
+        "source": side(0),
+        "target": side(1),
+    })
+    .to_string();
+    let mut file = b"TAMEIDX\0\x01\0\0\0".to_vec();
+    file.extend((header.len() as u32).to_le_bytes());
+    file.extend(blake3::hash(header.as_bytes()).as_bytes());
+    file.extend(header.as_bytes());
+    for bytes in sides.iter().flatten() {
+        file.resize(file.len().next_multiple_of(64), 0);
+        file.extend(bytes);
+    }
+    std::fs::write(path, file).unwrap();
+}
+
+fn raw(side: &tame_core::Side) -> [Vec<u8>; 7] {
+    [
+        bytemuck::cast_slice(&side.grams).to_vec(),
+        bytemuck::cast_slice(&side.offsets).to_vec(),
+        bytemuck::cast_slice(&side.postings).to_vec(),
+        bytemuck::cast_slice(&side.gram_counts).to_vec(),
+        side.fingerprints.concat(),
+        side.lines.text().as_bytes().to_vec(),
+        bytemuck::cast_slice(side.lines.ends()).to_vec(),
+    ]
+}
+
+#[test]
+fn follows_the_documented_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("raw.tameidx");
+    for has_target in [true, false] {
+        let index = sample(has_target);
+        let sides: Vec<_> = [Some(&index.source), index.target.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(raw)
+            .collect();
+        write_raw(&path, &sides);
+        read_everything(&path).unwrap();
+        let saved = MappedIndex::open(&saved(&index, dir.path())).unwrap();
+        let written = MappedIndex::open(&path).unwrap();
+        assert_eq!(saved.view().source.postings, written.view().source.postings);
+    }
+    // Any change to these bytes needs a new format version.
+    let bytes = std::fs::read(saved(&sample(true), dir.path())).unwrap();
+    let sections = |start: usize| blake3::hash(&bytes[start..]).to_hex().to_string();
+    let header_end = 48 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let mut expected = Vec::new();
+    for part in raw(&sample(true).source)
+        .iter()
+        .chain(&raw(sample(true).target.as_ref().unwrap()))
+    {
+        expected.resize(expected.len().next_multiple_of(64), 0);
+        expected.extend(part);
+    }
+    let first = header_end.next_multiple_of(64);
+    assert!(bytes[header_end..first].iter().all(|byte| *byte == 0));
+    assert_eq!(
+        sections(first),
+        blake3::hash(&expected).to_hex().to_string()
+    );
+}
+
+#[test]
+fn partial_elements_never_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.tameidx");
+    let good = raw(&sample(false).source);
+    for section in [0, 1, 2, 3, 4, 6] {
+        let mut bad = good.clone();
+        bad[section].push(0);
+        write_raw(&path, &[bad]);
+        let error = MappedIndex::open(&path).err().unwrap();
+        assert!(
+            matches!(&error, Error::Format(m) if m.contains("bad length")),
+            "section {section}: {error}"
+        );
+    }
+}
+
+#[test]
+fn verify_checks_values_that_have_valid_checksums() {
+    let edits: [fn(&mut tame_core::Side); 8] = [
+        // A repeated gram.
+        |side| side.grams[1] = side.grams[0],
+        // A gram with no rows.
+        |side| {
+            side.grams.push(u128::MAX);
+            side.offsets.push(side.postings.len() as u64);
+        },
+        // Rows in the wrong order, then a repeated row. The counts still match.
+        |side| swap_first_shared(side, false),
+        |side| swap_first_shared(side, true),
+        // The first posting belongs to no gram, but the counts match.
+        |side| {
+            let row = side.postings[0];
+            side.postings.insert(0, row);
+            side.offsets.iter_mut().for_each(|offset| *offset += 1);
+        },
+        // A line that ends inside a character.
+        |side| {
+            let mut ends = side.lines.ends().to_vec();
+            ends[2] = ends[1] + 1;
+            replace_ends(side, ends);
+        },
+        // A line that ends before it starts.
+        |side| {
+            let mut ends = side.lines.ends().to_vec();
+            ends[1] = 0;
+            replace_ends(side, ends);
+        },
+        // Text after the last line.
+        |side| {
+            let mut ends = side.lines.ends().to_vec();
+            ends[3] -= 1;
+            replace_ends(side, ends);
+        },
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad.tameidx");
+    for (number, edit) in edits.into_iter().enumerate() {
+        let mut side = sample(false).source;
+        edit(&mut side);
+        let mut sections = raw(&side);
+        if let Some(ends) = ENDS.take() {
+            sections[6] = bytemuck::cast_slice(&ends).to_vec();
+        }
+        write_raw(&path, &[sections]);
+        let file = MappedIndex::open(&path).unwrap();
+        let result = file.verify();
+        assert!(matches!(result, Err(Error::Format(_))), "edit {number}");
+    }
+
+    let mut empty = raw(&index(&Settings::default(), &[], None).source);
+    empty[5] = b"text without lines".to_vec();
+    write_raw(&path, &[empty]);
+    let result = MappedIndex::open(&path).unwrap().verify();
+    assert!(matches!(result, Err(Error::Format(_))));
+}
+
+thread_local! {
+    // `Lines` cannot hold bad ends, so an edit passes them to the writer here.
+    static ENDS: std::cell::Cell<Option<Vec<u64>>> = const { std::cell::Cell::new(None) };
+}
+
+fn replace_ends(_side: &mut tame_core::Side, ends: Vec<u64>) {
+    ENDS.set(Some(ends));
+}
+
+/// Finds a gram shared by two rows, then reverses its rows or repeats the first one.
+fn swap_first_shared(side: &mut tame_core::Side, repeat: bool) {
+    let gram = (0..side.grams.len())
+        .find(|gram| side.offsets[gram + 1] - side.offsets[*gram] == 2)
+        .unwrap();
+    let start = side.offsets[gram] as usize;
+    if repeat {
+        let (first, second) = (side.postings[start], side.postings[start + 1]);
+        side.postings[start + 1] = first;
+        side.gram_counts[first as usize] += 1;
+        side.gram_counts[second as usize] -= 1;
+    } else {
+        side.postings.swap(start, start + 1);
     }
 }

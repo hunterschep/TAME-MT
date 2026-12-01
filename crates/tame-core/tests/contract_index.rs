@@ -97,6 +97,21 @@ fn thread_count_does_not_change_the_index() {
     assert!(single == index(&Settings::default(), &lines, Some(&reversed)));
 }
 
+#[test]
+fn rows_past_the_u16_limit_keep_their_numbers() {
+    // Builders use 16-bit row numbers inside each partition, so cross that limit twice.
+    let lines: Vec<String> = (0..140_000).map(|row| format!("{}", row % 7_919)).collect();
+    let wanted = index(&settings(&[3]), &lines, None);
+    for threads in [1, 2, 3] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let built = pool.install(|| build(&settings(&[3]), lines.iter().collect(), None).unwrap());
+        assert!(built == wanted, "{threads} threads");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
     #[test]
