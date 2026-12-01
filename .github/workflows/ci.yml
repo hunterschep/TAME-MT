@@ -120,7 +120,7 @@ jobs:
             --max-seconds 10 \
             --max-index-build-seconds 20 \
             --max-indexed-seconds 8 \
-            --max-indexed-audit-seconds 4 \
+            --max-indexed-audit-seconds 6 \
             --max-cached-seconds 5 \
             --max-prepared-cached-seconds 2 \
             --max-cached-batch-per-system-seconds 2 \

@@ -9,6 +9,9 @@ reported pair results on corpora with repeated source or target segments.
   text. Retrieval stopped at the first matching row, which could hide the real
   training pair when that text was repeated. A copied test pair could report
   `pair_exact: true` with a pair exposure of `0.0`.
+- Audits with many exact matches can be slower because retrieval no longer
+  skips the remaining rows. A synthetic 50k-row indexed audit went from about
+  0.59s to 0.83s. The CI limit for that step is now 6s.
 - An exact pair now always has pair exposure `1.0`. `pair_nn_index` is null if
   the matching row is outside the top-k candidates.
 - Cached artifacts from another TAME-MT version are now rejected, so old pair
