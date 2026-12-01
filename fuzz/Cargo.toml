@@ -13,3 +13,10 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 tempfile = "3"
 tame-core = { path = "../crates/tame-core" }
+
+[[bin]]
+name = "normalize"
+path = "fuzz_targets/normalize.rs"
+test = false
+doc = false
+bench = false
