@@ -217,7 +217,3 @@ Threshold is the highest one reaching 0.9 leak recall on the tuning half.
 | en-tr | TAME pair | 0.293 | 0.111 | 0.138 |
 | en-tr | Word 4-gram | 0.000 | 1.000 | 1.000 |
 | en-tr | Char 5-gram | 0.962 | 0.686 | 0.652 |
-
-## Conclusions
-
-Written by hand after review.

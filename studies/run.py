@@ -284,7 +284,6 @@ def write_markdown(runs: list[dict[str, Any]], pairs: Sequence[str]) -> str:
             ["Pair", "Method", "Mean threshold", "source_only flagged", "target_only flagged"], rows
         )
     ]
-    out += ["## Conclusions", "", "Written by hand after review.", ""]
     return "\n".join(out)
 
 
