@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e75ecc6bbae40e22cfa7308870b57d8652576cf550cd6acd0faa92e3f0174564 # shrinks to rows = [("a a", ""), ("   b", "é")], raw = [("a ", ["測a測é測", "é"])], orders = [1, 2], has_target = true
