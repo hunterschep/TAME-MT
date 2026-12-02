@@ -1,40 +1,57 @@
 # Contributing
 
-TAME-MT is intended to be a small, deterministic, low-dependency evaluation
-tool. Contributions should preserve that shape.
+TAME-MT is a small, deterministic tool with two runtime dependencies, NumPy and
+SacreBLEU. Keep it that way.
 
-## Development Setup
+## Setup
 
 ```bash
-pip install -e '.[dev]'
-pytest
-ruff check .
-mypy src/tame_mt
-python -m build
-python -m twine check dist/*
+uv sync
+uv run maturin develop
+uv run tame-mt doctor
 ```
 
-## Design Constraints
+`uv sync` installs the development group. `maturin develop` builds the Rust
+extension into the environment. Run every check with:
 
-- Do not add heavyweight runtime dependencies without a strong reason.
-- Do not download models or external resources at runtime.
-- Do not change metric definitions without updating the signature and
-  changelog.
-- Do not print training-neighbor text by default.
-- Keep source-side nearest-neighbor retrieval as the TM baseline behavior.
-- Add tests for user-visible CLI, JSON, or metric-definition changes.
+```bash
+uv run scripts/check.sh
+```
 
-## Release Checklist
+Use `scripts/check.sh rust` or `scripts/check.sh python` for one half. The script
+runs cargo fmt, clippy, cargo test, ruff format, ruff check, mypy, and pytest. CI
+runs the same checks.
 
-Use [`docs/release.md`](docs/release.md) as the canonical checklist.
+## Changing a result
 
-1. Update `CHANGELOG.md`.
-2. Run `scripts/acceptance.sh`.
-3. Confirm the staged synthetic benchmark output stays under the release
-   thresholds for fresh, indexed, cached, prepared cached, and batch cached
-   scoring.
-4. Confirm the fast-retrieval recall validation, built-wheel smoke test, and
-   `twine check` pass.
-5. Confirm CI dependency audits and SacreBLEU compatibility jobs pass.
-6. Remove generated `dist/`, build, and editable native-extension artifacts
-   before committing.
+Any change that can change a reported value needs three things:
+
+1. An update to `docs/method.md`.
+2. A test that fails before the change.
+3. A `CHANGELOG.md` entry.
+
+This covers normalization, similarity, bins, thresholds, metrics, intervals, and
+signature fields. If you are unsure, treat the change as one that affects results.
+
+## Review
+
+Keep changes focused and public signatures stable. Explain new behavior in the
+method page. Test error paths as well as normal ones. Do not add runtime
+dependencies or network access. A change is ready when `scripts/check.sh` passes
+and the docs match the code.
+
+## Quality runs
+
+Mutation testing and fuzzing can use all of a computer's memory. Run them with
+the `quality.yml` workflow, not on a personal computer.
+
+## Release
+
+1. Update the version in `Cargo.toml`, `CHANGELOG.md`, and `CITATION.cff`.
+2. Run `scripts/check.sh`.
+3. Commit, tag `vX.Y.Z`, and push the tag. A prerelease tag uses the Python
+   version, such as `v1.0.0rc1`.
+4. Wait for the Release workflow. It builds and tests every file once.
+5. Approve the `pypi` environment. The workflow publishes those same files.
+
+If publishing fails, rerun only the failed job. Never rebuild the files by hand.

@@ -1,41 +1,32 @@
 ---
 name: tame-mt
-description: "Use TAME-MT for training-aware machine translation evaluation: score MT outputs with BLEU/chrF plus train-test exposure, audit MT corpora for SourceExposure, TargetExposure, PairLeakTopK, interpret TAME-MT JSON reports, use the CLI or Python API in notebooks/pandas, run cached large-corpus workflows, run OPUS-100 demos, or prepare this repo's release checks."
+description: Use TAME-MT for training-aware MT evaluation. Choose commands, reuse indexes and caches, interpret exposure within its limits, and protect training text.
 ---
 
 # TAME-MT
 
-Use this skill when a task involves TAME-MT, train-aware MT evaluation, train/test contamination analysis, or explaining exposure metrics.
+Use this skill for TAME-MT, train/test overlap, or exposure-aware MT evaluation. Read [docs/method.md](../../../docs/method.md) for what every value means.
 
-## First Steps
+## Choose a command
 
-1. Locate the working repo or installed package. In this repo, prefer `python -m tame_mt ...` when validating local code and `tame-mt ...` when demonstrating installed CLI use.
-2. Run `python -m tame_mt doctor` or `tame-mt doctor` before debugging backend, install, or performance questions.
-3. Identify the required columns or files: training source, training target, test source, reference target, and hypothesis target.
-4. Keep downloaded corpora and large generated indexes out of git unless the repo already tracks that artifact class.
+- `tame-mt score` scores systems and reports exposure. It needs training data, a test source, at least one `--ref` and at least one `--hyp`.
+- `tame-mt audit` reports exposure without systems. Add `--cache-out` to score later.
+- `tame-mt index build --train-src FILE [--train-tgt FILE] --out FILE` saves training data for repeated runs.
+- `tame-mt index info FILE` and `tame-mt index verify FILE` inspect and check an index.
+- `tame-mt doctor` checks the installation. `tame-mt --version` prints the version.
 
-## Choose The Workflow
+## Reuse work
 
-- Full MT evaluation: use `tame-mt score` when hypotheses, references, test sources, and training bitext are available.
-- Exposure-only audit: use `tame-mt audit` when the user wants contamination or leakage risk without system hypotheses.
-- Large or repeated evaluations: build or reuse a `.tameidx` index, then use cached scoring or batch scoring rather than rescanning training data each time.
-- Notebook or pandas work: use the Python API and split the dataframe into train/test/validation rows explicitly.
-- Public-corpus demonstration: use the OPUS-100 demo command and summarize the resulting exposure, quality, and warning fields.
-- Release work in this repo: run the acceptance script and version checks before tagging; PyPI filenames are immutable, so never retry an already-uploaded file as the same version.
+Build an index once for a fixed training corpus, then pass it with `--index`. Audit once for a fixed test set and references with `--cache-out`, then pass that file with `--cache`. `--cache` replaces `--test-src` and cannot be combined with it. `--ngram-orders` and `--normalize` must match the saved index or cache; reporting settings may change. Rebuild when exposure settings differ.
 
-## Reporting Standards
+## Interpret results
 
-When interpreting results, explain:
+Describe exposure as overlap and near-duplicate risk, never as proof that a model memorized data. Apply the limits in `method.md`: similarity is spelling-based, scores may not compare across scripts, and low exposure covers only the supplied training data. Keep undefined segments separate from zero. Report the clean subset count, thresholds and confidence intervals with the scores. Do not call a high score contamination or claim memorization.
 
-- `SourceExposure`: how close each test source is to its nearest training source.
-- `TargetExposure`: how close each reference translation is to a training target.
-- `PairLeakTopK@threshold`: the fraction of test examples where source and target are both highly similar to the same or nearby training pair under the configured threshold.
-- `exact_overlap`: exact duplicate rate, not fuzzy similarity.
-- `tm` quality: quality of the nearest training translation used as a translation-memory baseline.
-- `delta_tm`: system score minus the translation-memory baseline.
+## Protect training text
 
-Do not present exposure as proof of memorization. Describe it as evidence of overlap, near-duplicate risk, or train/test exposure that must be interpreted with corpus context.
+Index files, `--cache-out` files and `--tm-out` files contain training text. `--json-out` and `--segments-out` do not. Treat these artifacts as sensitive, keep them out of version control, and never paste them into external services.
 
-## References
+## Never run heavy checks locally
 
-Read `references/workflows.md` when the user needs exact commands, Python snippets, pandas examples, cached large-corpus patterns, metric interpretation language, or the release sequence.
+Never run mutation testing or fuzzing on a personal computer. Use the `quality.yml` workflow instead. Run only `doctor`, documentation checks and small toy examples locally.

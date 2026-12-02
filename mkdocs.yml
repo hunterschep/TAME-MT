@@ -1,0 +1,34 @@
+site_name: TAME-MT
+site_url: https://hunterschep.github.io/TAME-MT/
+repo_url: https://github.com/hunterschep/TAME-MT
+repo_name: hunterschep/TAME-MT
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+
+nav:
+  - Home: index.md
+  - Quickstart: quickstart.md
+  - Interpreting results: interpreting.md
+  - Method: method.md
+  - CLI: cli.md
+  - Python API: api.md
+  - Migration: migration.md
+
+strict: true
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.arithmatex:
+      generic: true
+
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js

@@ -1,10 +1,7 @@
-# TAME-MT Toy Example
+# Toy example
 
-This tiny corpus is designed to exercise all default source-exposure bins:
-an exact training pair, a near training example, a medium example, and a far
-example.
-
-Run:
+This corpus has four training pairs and four test segments. The test set covers
+an exact training pair, a near source match, and two far segments.
 
 ```bash
 tame-mt score \
@@ -14,3 +11,9 @@ tame-mt score \
   --ref examples/toy/test.ref \
   --hyp examples/toy/hyp.out
 ```
+
+The report shows one segment in exact, one in near, none in medium, and two in
+far. Most groups are marked unstable. Adding `--tm-out` or `--cache-out` writes
+training text.
+
+`baseline.out` is a weaker output, used in the quickstart to compare two systems.

@@ -1,0 +1,40 @@
+[package]
+name = "tame-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3"
+tame-core = { path = "../crates/tame-core" }
+
+[[bin]]
+name = "normalize"
+path = "fuzz_targets/normalize.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "read_lines"
+path = "fuzz_targets/read_lines.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "search"
+path = "fuzz_targets/search.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "open_index"
+path = "fuzz_targets/open_index.rs"
+test = false
+doc = false
+bench = false

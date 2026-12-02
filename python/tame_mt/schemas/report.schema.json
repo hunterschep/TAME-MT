@@ -1,0 +1,601 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tame-mt/schemas/report.schema.json",
+  "title": "TAME-MT report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tame_version",
+    "signature",
+    "unicode_version",
+    "config",
+    "metric_signatures",
+    "data",
+    "exposure",
+    "tm",
+    "systems",
+    "comparisons",
+    "warnings"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 2
+    },
+    "tame_version": {
+      "type": "string"
+    },
+    "signature": {
+      "type": "string"
+    },
+    "unicode_version": {
+      "type": "string"
+    },
+    "config": {
+      "$ref": "#/$defs/config"
+    },
+    "metric_signatures": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "exposure": {
+      "$ref": "#/$defs/exposure"
+    },
+    "tm": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/system"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "systems": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/system"
+      }
+    },
+    "comparisons": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/comparison"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "share": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "share_or_null": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ngram_orders",
+        "lowercase",
+        "strip_diacritics",
+        "normalize_punctuation",
+        "far_threshold",
+        "near_threshold",
+        "leak_thresholds",
+        "clean_threshold",
+        "metrics",
+        "bleu_tokenize",
+        "samples",
+        "seed",
+        "confidence",
+        "min_segments"
+      ],
+      "properties": {
+        "ngram_orders": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "lowercase": {
+          "type": "boolean"
+        },
+        "strip_diacritics": {
+          "type": "boolean"
+        },
+        "normalize_punctuation": {
+          "type": "boolean"
+        },
+        "far_threshold": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "near_threshold": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "leak_thresholds": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "uniqueItems": true
+        },
+        "clean_threshold": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "bleu",
+              "chrf",
+              "chrf++"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "bleu_tokenize": {
+          "type": "string"
+        },
+        "samples": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "confidence": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
+        },
+        "min_segments": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "train_rows",
+        "test_segments",
+        "train_source_hash",
+        "train_target_hash",
+        "test_source_hash",
+        "reference_hashes"
+      ],
+      "properties": {
+        "train_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "test_segments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "train_source_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "train_target_hash": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "test_source_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "reference_hashes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hash"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "defined",
+        "undefined",
+        "mean",
+        "median",
+        "p95",
+        "exact",
+        "at_least"
+      ],
+      "properties": {
+        "defined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "undefined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "median": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "p95": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "exact": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "at_least": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/share"
+          }
+        }
+      }
+    },
+    "exposure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "target",
+        "pair"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/summary"
+        },
+        "target": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/summary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pair": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/summary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "estimate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "low",
+        "high"
+      ],
+      "properties": {
+        "value": {
+          "type": "number"
+        },
+        "low": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "high": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "count",
+        "mean_source",
+        "scores",
+        "tm_gain"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean_source": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "scores": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        },
+        "tm_gain": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        }
+      }
+    },
+    "exact_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "count",
+        "mean_source",
+        "scores",
+        "tm_gain"
+      ],
+      "properties": {
+        "name": {
+          "const": "exact"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean_source": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "scores": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        },
+        "tm_gain": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        }
+      }
+    },
+    "near_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "count",
+        "mean_source",
+        "scores",
+        "tm_gain"
+      ],
+      "properties": {
+        "name": {
+          "const": "near"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean_source": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "scores": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        },
+        "tm_gain": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        }
+      }
+    },
+    "medium_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "count",
+        "mean_source",
+        "scores",
+        "tm_gain"
+      ],
+      "properties": {
+        "name": {
+          "const": "medium"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean_source": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "scores": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        },
+        "tm_gain": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        }
+      }
+    },
+    "far_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "count",
+        "mean_source",
+        "scores",
+        "tm_gain"
+      ],
+      "properties": {
+        "name": {
+          "const": "far"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean_source": {
+          "$ref": "#/$defs/share_or_null"
+        },
+        "scores": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        },
+        "tm_gain": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        }
+      }
+    },
+    "system": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "corpus",
+        "bins",
+        "clean",
+        "exposure_gap"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "corpus": {
+          "$ref": "#/$defs/group"
+        },
+        "bins": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/exact_group"
+            },
+            {
+              "$ref": "#/$defs/near_group"
+            },
+            {
+              "$ref": "#/$defs/medium_group"
+            },
+            {
+              "$ref": "#/$defs/far_group"
+            }
+          ],
+          "items": false,
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "clean": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/group"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exposure_gap": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/estimate"
+          }
+        }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "system",
+        "baseline",
+        "metric",
+        "difference",
+        "p_value"
+      ],
+      "properties": {
+        "system": {
+          "type": "string"
+        },
+        "baseline": {
+          "type": "string"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "difference": {
+          "$ref": "#/$defs/estimate"
+        },
+        "p_value": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        }
+      }
+    }
+  }
+}

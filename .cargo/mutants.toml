@@ -1,0 +1,21 @@
+# Mutate the engine. The Python bindings only pass values through.
+examine_globs = ["crates/tame-core/src/**"]
+
+# This file only formats error messages.
+exclude_globs = ["crates/tame-core/src/error.rs"]
+
+profile = "release"
+timeout_multiplier = 2.0
+minimum_test_timeout = 60.0
+
+# These changes cannot alter a result:
+exclude_re = [
+    # The bits never overlap, so `|` and `^` are the same.
+    "grams.rs.* replace \\| with \\^ in gram_set",
+    # A line as long as the smallest order has that one gram either way.
+    "grams.rs.* replace < with <= in gram_set",
+    # Smaller partitions are slower but correct.
+    "index.rs.* replace \\+ with [-*]$",
+    # Reaching this limit takes more than 4 billion rows.
+    "index.rs.* replace > with (==|>=) in build$",
+]

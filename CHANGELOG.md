@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.0.0rc1 - 2026-12-02
+
+This is a rewrite. It does not support the 0.x API, options, indexes, or caches. See
+`docs/migration.md`. Do not mix 0.x and 1.0 scores in one table.
+
+### Changed results
+- Pair exposure now checks every training row. `PairLeak@t` replaces `PairLeakTopK@t`
+  and `PairLeakExact@t`, and approximate search is gone. On 8,000 OPUS test segments,
+  360 pair scores (4.5%) rose because the top-k search had missed the best pair, and
+  none fell. No source or target score changed.
+- `chrf` is now chrF2, SacreBLEU's default. Version 0.x used chrF2++ but called it
+  chrF. Use `chrf++` for the old metric.
+- `ExposureGap` replaces `GenGap`. The calculation is the same, but the old name
+  suggested that it measured generalization.
+- Blank segments count in corpus scores but not in exposure. Blank training lines never
+  match.
+- Text normalization always uses Unicode 18.0.0, whichever Python version is installed.
+- Only a line feed ends a line, and a leading byte-order mark is removed.
+
+### Added
+- Bootstrap intervals, paired system comparisons, and scores for the clean subset.
+- Per-segment scores from other metrics, such as COMET.
+- Memory-mapped indexes, and single-file caches that store their settings.
+- Signatures that include every setting at full precision. Fresh, indexed, and cached
+  runs give the same report.
+- Wheels for Linux on ARM, musl-based Linux, and Intel Macs. One wheel per platform
+  supports every Python version from 3.11.
+
+- `studies/`: a planted-leak study on four OPUS-100 language pairs, with its protocol,
+  code, and results. At the default 0.85 threshold, pair exposure finds unedited copies
+  but misses most copies with a few changed words. See `docs/interpreting.md`.
+- A Rust engine. On an Apple M3 Max, auditing 2,000 test pairs against 100,000 real
+  training pairs takes 0.6 s instead of 6.5 s. Against 1M real pairs it takes 7 s, or
+  5 s from a saved index.
+
+### Removed
+- Python 3.10, the bundled OPUS demo, `score-cached`, `score-cached-batch`, and
+  `tm-baseline`. Use `score --cache`, repeated `--hyp` options, and `audit --tm-out`.
+
 ## 0.3.0 - 2026-11-30
 
 This release can change pair exposure and `PairLeakTopK` scores. Re-run any
