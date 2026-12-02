@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0rc1 - 2026-12-01
+## 1.0.0rc1 - 2026-12-02
 
 This is a rewrite. It does not support the 0.x API, options, indexes, or caches. See
 `docs/migration.md`. Do not mix 0.x and 1.0 scores in one table.
@@ -27,6 +27,13 @@ This is a rewrite. It does not support the 0.x API, options, indexes, or caches.
   runs give the same report.
 - Wheels for Linux on ARM, musl-based Linux, and Intel Macs. One wheel per platform
   supports every Python version from 3.11.
+
+- `studies/`: a planted-leak study on four OPUS-100 language pairs, with its protocol,
+  code, and results. At the default 0.85 threshold, pair exposure finds unedited copies
+  but misses most copies with a few changed words. See `docs/interpreting.md`.
+- A Rust engine. On an Apple M3 Max, auditing 2,000 test pairs against 100,000 real
+  training pairs takes 0.6 s instead of 6.5 s. Against 1M real pairs it takes 7 s, or
+  5 s from a saved index.
 
 ### Removed
 - Python 3.10, the bundled OPUS demo, `score-cached`, `score-cached-batch`, and
