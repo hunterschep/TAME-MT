@@ -98,8 +98,11 @@ def _build_parser() -> argparse.ArgumentParser:
     build.add_argument("--out", metavar="FILE", required=True, help="Index file to write.")
     _add_index_settings(build)
     build.set_defaults(handler=_run_index_build)
-    for action, handler in (("info", _run_index_info), ("verify", _run_index_verify)):
-        sub = actions.add_parser(action, allow_abbrev=False)
+    for action, handler, text in (
+        ("info", _run_index_info, "Show rows and settings."),
+        ("verify", _run_index_verify, "Check every byte for damage."),
+    ):
+        sub = actions.add_parser(action, allow_abbrev=False, help=text)
         sub.add_argument("path", metavar="FILE", help="Index file.")
         sub.set_defaults(handler=handler)
 
@@ -392,8 +395,8 @@ def _silence_stdout() -> None:
 
 
 def _os_message(error: OSError) -> str:
-    name = error.filename
-    return f"{name}: {error}" if name and str(name) not in str(error) else str(error)
+    reason = error.strerror or str(error)
+    return f"{error.filename}: {reason}" if error.filename else reason
 
 
 def _run_index_build(args: argparse.Namespace) -> int:

@@ -455,7 +455,8 @@ class TestCommandLine:
         failed(capsys, *fresh("--scores", f"comet:hyp.out={single}"))
         missing = tmp_path / "nowhere.src"
         args = ["score", "--train-src", missing, "--train-tgt", TGT, "--test-src", TEST]
-        assert missing.name in failed(capsys, *args, *REF_HYP)
+        assert failed(capsys, *args, *REF_HYP).endswith(f"{missing}: No such file or directory\n")
+        assert "Errno" not in failed(capsys, "index", "info", missing)
         for suffix, data in (("txt", b"\xff\n"), ("gz", b"not gzip")):
             bad = tmp_path / f"bad.{suffix}"
             bad.write_bytes(data)

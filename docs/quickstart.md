@@ -48,13 +48,14 @@ tame-mt score \
   --hyp baseline=baseline.out --hyp improved=hyp.out
 ```
 
-`baseline.out` is a second output on the same test set; the toy folder has
-only `hyp.out`, so make your own, and the numbers below are an example. Without `name=`, the file name becomes the system name. Each later system is
-compared with the first using a paired test.
+`baseline.out` and `hyp.out` are two outputs on the same test set. Without `name=`,
+the file name becomes the system name. Each later system is compared with the first
+using a paired test.
 
 ```text
-comparison           metric              difference         p
-improved - baseline  BLEU    +17.39 [+0.00, +42.22]  p=0.4905
+comparison           metric               difference         p
+improved - baseline  BLEU    +43.62 [+21.50, +60.98]  p=0.2278
+improved - baseline  chrF2   +35.68 [+16.37, +46.85]  p=0.1239
 ```
 
 The interval covers test-segment sampling only. The p-value is not corrected for

@@ -15,3 +15,5 @@ tame-mt score \
 The report shows one segment in exact, one in near, none in medium, and two in
 far. Most groups are marked unstable. Adding `--tm-out` or `--cache-out` writes
 training text.
+
+`baseline.out` is a weaker output, used in the quickstart to compare two systems.

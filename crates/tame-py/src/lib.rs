@@ -20,10 +20,16 @@ fn to_python(py: Python<'_>, error: Error) -> PyErr {
         Error::Format(_) => "FormatError",
         Error::Io(path, source) => {
             // With an error number, Python picks a subclass such as FileNotFoundError.
-            return match source.raw_os_error() {
-                Some(code) => PyOSError::new_err((code, source.to_string(), path.clone())),
-                None => PyOSError::new_err(error.to_string()),
+            // Windows codes go in the winerror slot so Python maps them to errno.
+            let Some(code) = source.raw_os_error() else {
+                return PyOSError::new_err(error.to_string());
             };
+            let text = source.to_string();
+            let reason = text.split(" (os error ").next().unwrap_or(&text).to_owned();
+            #[cfg(windows)]
+            return PyOSError::new_err((code, reason, path.clone(), code));
+            #[cfg(not(windows))]
+            return PyOSError::new_err((code, reason, path.clone()));
         }
     };
     py.import("tame_mt.errors")
