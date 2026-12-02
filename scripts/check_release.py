@@ -47,6 +47,8 @@ def main() -> None:
         found = next((p for p in PLATFORMS if all(w in path.name for w in p.split("_"))), None)
         check(found, f"bad wheel platform: {path.name}")
         platforms.append(found)
+        glibc = "manylinux" not in path.name or "manylinux_2_28" in path.name
+        check(glibc, f"wheel needs glibc newer than 2.28: {path.name}")
         check(zipfile.is_zipfile(path), f"not a wheel: {path.name}")
         with zipfile.ZipFile(path) as archive:
             names = [n.rsplit("/", 1)[-1] for n in archive.namelist()]
