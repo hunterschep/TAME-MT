@@ -48,8 +48,8 @@ tame-mt score \
   --hyp baseline=baseline.out --hyp improved=hyp.out
 ```
 
-This assumes `baseline.out` and `improved.out` are two outputs on the same test
-set. Without `name=`, the file name becomes the system name. Each later system is
+`baseline.out` is a second output on the same test set; the toy folder has
+only `hyp.out`, so make your own, and the numbers below are an example. Without `name=`, the file name becomes the system name. Each later system is
 compared with the first using a paired test.
 
 ```text

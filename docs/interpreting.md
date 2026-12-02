@@ -1,6 +1,6 @@
 # Interpreting results
 
-The text report has a header, up to five sections, and a signature.
+The text report has a header, up to six sections, and a signature.
 [`method.md`](method.md) defines every value.
 
 ## Header

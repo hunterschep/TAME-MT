@@ -9,7 +9,7 @@ Run it with:
 
 ```bash
 uv sync --group study
-python studies/run.py
+uv run python studies/run.py
 ```
 
 It downloads about 180 MB of OPUS-100 data into `studies/data/` and takes about 2 minutes.
