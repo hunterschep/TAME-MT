@@ -41,6 +41,7 @@ dev = ["hypothesis", "jsonschema", "maturin>=1.9,<2", "mypy", "pytest", "ruff", 
 docs = [
     "mkdocs-material>=9.6",
 ]
+study = ["matplotlib"]
 
 [tool.maturin]
 manifest-path = "crates/tame-py/Cargo.toml"

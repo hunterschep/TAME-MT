@@ -60,6 +60,11 @@ unstable.
 High exposure shows overlap. It does not prove that a model memorized anything.
 Low exposure does not prove that a test set is clean.
 
+In a [planted-leak study](https://github.com/hunterschep/TAME-MT/tree/main/studies) on four OPUS-100 language pairs, pair
+exposure ranked leaked pairs better than exact deduplication and word or character
+overlap checks, and rarely flagged copies of only one side. At the default 0.85
+threshold it finds unedited copies but misses most copies with a few changed words.
+
 ## When not to use it
 
 Do not use TAME-MT as proof that data is contaminated or clean, as a semantic

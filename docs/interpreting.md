@@ -29,6 +29,21 @@ This gives the share of defined segments at or above each leak threshold. Source
 and target print `>=t`; the pair prints `PairLeak@t`. The defaults are 0.7, 0.85,
 and 0.95. They are conventions, not validated cutoffs, so report the values used.
 
+What 0.85 catches, from [Study A](https://github.com/hunterschep/TAME-MT/tree/main/studies)
+on four OPUS-100 language pairs with planted copies:
+
+| Planted case | Share with pair exposure >= 0.85 |
+| --- | --- |
+| Unedited copy of the test pair | 100% |
+| Copy with about 1 in 20 words changed | 61% to 67% |
+| Copy with about 1 in 10 words changed | 31% to 38% |
+| Test pair inside a longer training row | 2% to 11% |
+| Copy of only the source or only the reference | under 2% |
+| Nothing planted | 1% or less |
+
+So `PairLeak@0.85` counts near-verbatim copies. Lightly edited copies often score
+between 0.3 and 0.85, so also look at the pair mean and the lower thresholds.
+
 ## Quality
 
 Each row gives a corpus score, its interval, and TM gain.
