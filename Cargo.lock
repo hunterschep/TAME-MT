@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "tame-core"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "tame-py"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "pyo3",

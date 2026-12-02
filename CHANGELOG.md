@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0rc1 - 2026-12-02
+## 1.0.0 - 2026-12-02
 
 This is a rewrite. It does not support the 0.x API, options, indexes, or caches. See
 `docs/migration.md`. Do not mix 0.x and 1.0 scores in one table.
@@ -26,7 +26,7 @@ This is a rewrite. It does not support the 0.x API, options, indexes, or caches.
 - Signatures that include every setting at full precision. Fresh, indexed, and cached
   runs give the same report.
 - Wheels for Linux on ARM, musl-based Linux, and Intel Macs. One wheel per platform
-  supports every Python version from 3.11.
+  supports every Python version from 3.11. Linux wheels need glibc 2.28 or newer.
 
 - `studies/`: a planted-leak study on four OPUS-100 language pairs, with its protocol,
   code, and results. At the default 0.85 threshold, pair exposure finds unedited copies
