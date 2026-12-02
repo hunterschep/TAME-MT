@@ -335,8 +335,7 @@ fn seed_best(scan: &mut Scan<'_>, best: &mut Best, reference: u32) -> Result<()>
         return Ok(());
     }
     let mut seeds: Vec<(u32, u32)> = Vec::new();
-    for row in 0..scan.side.rows() {
-        let count = scan.shared[row];
+    for (row, &count) in scan.shared[..scan.side.rows()].iter().enumerate() {
         if count > 0 && (seeds.len() < SEED_ROWS || count > seeds[SEED_ROWS - 1].0) {
             seeds.push((count, row as u32));
             seeds.sort_unstable_by(|a, b| b.cmp(a));
