@@ -12,7 +12,7 @@ uv sync --group study
 uv run python studies/run.py
 ```
 
-It downloads about 180 MB of OPUS-100 data into `studies/data/` and takes about 2 minutes.
+It downloads about 200 MB of OPUS-100 data into `studies/data/` and takes 2 to 3 minutes.
 
 ## Conclusions
 
