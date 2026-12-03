@@ -194,15 +194,9 @@ impl Index {
         references: Vec<Vec<String>>,
         threads: Option<usize>,
     ) -> PyResult<Vec<Exposure>> {
+        // The Python layer has checked that every source has a reference list.
         let found = run(py, threads, || {
             let view = self.view();
-            if sources.len() != references.len() {
-                return Err(Error::Input(format!(
-                    "got {} sources but references for {} segments",
-                    sources.len(),
-                    references.len()
-                )));
-            }
             let normalize = |line: &String| text::normalize(line, view.settings);
             let queries: Vec<Query> = sources
                 .par_iter()
