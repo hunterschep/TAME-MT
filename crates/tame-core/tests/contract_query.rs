@@ -209,8 +209,12 @@ fn line() -> impl Strategy<Value = (usize, Vec<Edit>)> {
     (0..2_usize, prop::collection::vec(edit, 0..3))
 }
 
+type Copied = Option<(prop::sample::Index, prop::sample::Index, bool)>;
+
 // Large corpora of near-duplicate lines are the only way to reach the pruned scan and
 // its early stop: a scan is pruned when its grams have at least 32 postings per row.
+// Queries that copy a training source stop the source scan early and create many ties,
+// which sends pair search through its separate path.
 proptest! {
     #![proptest_config(common::cases(60))]
     #[test]
@@ -218,11 +222,20 @@ proptest! {
         bases in prop::collection::vec("[ab]{14,40}", 2),
         rows in prop::collection::vec((line(), line()), 100..400),
         raw in prop::collection::vec(
-            (prop::option::weighted(0.9, line()), prop::collection::vec(prop::option::weighted(0.9, line()), 1..=3)),
+            (
+                prop::option::weighted(0.9, line()),
+                prop::collection::vec(prop::option::weighted(0.9, line()), 1..=3),
+                prop::option::weighted(0.5, any::<(prop::sample::Index, prop::sample::Index, bool)>()),
+            ),
             2..6,
         ),
         orders in prop::sample::select(vec![
-            vec![1_u8, 2, 3, 4, 5, 6], vec![2, 3, 4, 5, 6], vec![3, 4, 5, 6], vec![1, 3, 5], vec![4, 5, 6], vec![2],
+            vec![1_u8, 2, 3, 4, 5, 6],
+            vec![2, 3, 4, 5, 6],
+            vec![3, 4, 5, 6],
+            vec![1, 3, 5],
+            vec![4, 5, 6],
+            vec![2],
         ]),
         has_target in prop::bool::weighted(0.8),
     ) {
@@ -230,10 +243,17 @@ proptest! {
         let source: Vec<String> = rows.iter().map(|(s, _)| build(s)).collect();
         let target: Vec<String> = rows.iter().map(|(_, t)| build(t)).collect();
         let text = |l: &Option<(usize, Vec<Edit>)>| l.as_ref().map(build).unwrap_or_default();
-        let queries: Vec<Query> = raw
-            .iter()
-            .map(|(s, refs)| Query { source: text(s), references: refs.iter().map(text).collect() })
-            .collect();
+        let query = |(s, refs, copy): &(Option<(usize, Vec<Edit>)>, Vec<Option<(usize, Vec<Edit>)>>, Copied)| {
+            let mut references: Vec<String> = refs.iter().map(text).collect();
+            let Some((row, other, same)) = copy else {
+                return Query { source: text(s), references };
+            };
+            let row = row.index(source.len());
+            let pick = if *same { row } else { other.index(source.len()) };
+            references.insert(0, target[pick].clone());
+            Query { source: source[row].clone(), references }
+        };
+        let queries: Vec<Query> = raw.iter().map(query).collect();
         check(&orders, &source, has_target.then_some(target.as_slice()), &queries);
     }
 }
