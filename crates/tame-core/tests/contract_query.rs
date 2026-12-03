@@ -204,12 +204,18 @@ fn edited(base: &str, edits: &[Edit]) -> String {
     chars.into_iter().collect()
 }
 
-fn line() -> impl Strategy<Value = (usize, Vec<Edit>)> {
+fn line() -> impl Strategy<Value = Line> {
     let edit = (0..60_usize, 0..4_u8, prop::sample::select(vec!['a', 'b']));
     (0..2_usize, prop::collection::vec(edit, 0..3))
 }
 
-type Copied = Option<(prop::sample::Index, prop::sample::Index, bool)>;
+type Line = (usize, Vec<Edit>);
+/// A query source, its references, and optionally a training row to copy.
+type RawQuery = (
+    Option<Line>,
+    Vec<Option<Line>>,
+    Option<(prop::sample::Index, prop::sample::Index, bool)>,
+);
 
 // Large corpora of near-duplicate lines are the only way to reach the pruned scan and
 // its early stop: a scan is pruned when its grams have at least 32 postings per row.
@@ -239,11 +245,11 @@ proptest! {
         ]),
         has_target in prop::bool::weighted(0.8),
     ) {
-        let build = |(base, edits): &(usize, Vec<Edit>)| edited(&bases[*base], edits);
+        let build = |(base, edits): &Line| edited(&bases[*base], edits);
         let source: Vec<String> = rows.iter().map(|(s, _)| build(s)).collect();
         let target: Vec<String> = rows.iter().map(|(_, t)| build(t)).collect();
-        let text = |l: &Option<(usize, Vec<Edit>)>| l.as_ref().map(build).unwrap_or_default();
-        let query = |(s, refs, copy): &(Option<(usize, Vec<Edit>)>, Vec<Option<(usize, Vec<Edit>)>>, Copied)| {
+        let text = |l: &Option<Line>| l.as_ref().map(build).unwrap_or_default();
+        let query = |(s, refs, copy): &RawQuery| {
             let mut references: Vec<String> = refs.iter().map(text).collect();
             let Some((row, other, same)) = copy else {
                 return Query { source: text(s), references };
