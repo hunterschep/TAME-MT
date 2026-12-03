@@ -210,7 +210,7 @@ jobs:
       - name: Check release
         run: python scripts/check_release.py dist
       - name: Generate SBOM
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: dist
           format: spdx-json
@@ -251,7 +251,7 @@ jobs:
         with:
           subject-path: "artifacts/dist/*"
       - name: Publish distributions
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: artifacts/dist/
           skip-existing: true
