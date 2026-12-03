@@ -185,3 +185,55 @@ proptest! {
         check(&orders, &source, has_target.then_some(target.as_slice()), &queries);
     }
 }
+
+type Edit = (usize, u8, char);
+
+/// Inserts, deletes, substitutes, or truncates per edit, so lines stay near their base.
+fn edited(base: &str, edits: &[Edit]) -> String {
+    let mut chars: Vec<char> = base.chars().collect();
+    for &(at, kind, c) in edits {
+        let at = at % (chars.len() + 1);
+        match kind % 4 {
+            0 => chars.insert(at, c),
+            1 if at < chars.len() => drop(chars.remove(at)),
+            2 if at < chars.len() => chars[at] = c,
+            3 => chars.truncate(at),
+            _ => {}
+        }
+    }
+    chars.into_iter().collect()
+}
+
+fn line() -> impl Strategy<Value = (usize, Vec<Edit>)> {
+    let edit = (0..60_usize, 0..4_u8, prop::sample::select(vec!['a', 'b']));
+    (0..2_usize, prop::collection::vec(edit, 0..3))
+}
+
+// Large corpora of near-duplicate lines are the only way to reach the pruned scan and
+// its early stop: a scan is pruned when its grams have at least 32 postings per row.
+proptest! {
+    #![proptest_config(common::cases(60))]
+    #[test]
+    fn matches_brute_force_on_pruned_scans(
+        bases in prop::collection::vec("[ab]{14,40}", 2),
+        rows in prop::collection::vec((line(), line()), 100..400),
+        raw in prop::collection::vec(
+            (prop::option::weighted(0.9, line()), prop::collection::vec(prop::option::weighted(0.9, line()), 1..=3)),
+            2..6,
+        ),
+        orders in prop::sample::select(vec![
+            vec![1_u8, 2, 3, 4, 5, 6], vec![2, 3, 4, 5, 6], vec![3, 4, 5, 6], vec![1, 3, 5], vec![4, 5, 6], vec![2],
+        ]),
+        has_target in prop::bool::weighted(0.8),
+    ) {
+        let build = |(base, edits): &(usize, Vec<Edit>)| edited(&bases[*base], edits);
+        let source: Vec<String> = rows.iter().map(|(s, _)| build(s)).collect();
+        let target: Vec<String> = rows.iter().map(|(_, t)| build(t)).collect();
+        let text = |l: &Option<(usize, Vec<Edit>)>| l.as_ref().map(build).unwrap_or_default();
+        let queries: Vec<Query> = raw
+            .iter()
+            .map(|(s, refs)| Query { source: text(s), references: refs.iter().map(text).collect() })
+            .collect();
+        check(&orders, &source, has_target.then_some(target.as_slice()), &queries);
+    }
+}
