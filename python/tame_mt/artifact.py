@@ -7,10 +7,12 @@ import json
 import os
 import tempfile
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, fields
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from tame_mt.errors import ConfigError, FormatError
 from tame_mt.types import Audit, Config, DataInfo, Match, Segment
@@ -22,46 +24,54 @@ _RERUN = "damaged or not a TAME-MT segment file; run `tame-mt audit` again"
 _Entry = tuple[Segment, str | None]
 
 
+@contextmanager
+def atomic_write(path: Path) -> Iterator[BinaryIO]:
+    """Open `path` for writing. The file is replaced only if the block finishes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    temporary = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            yield stream
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def write_segments(path: str | Path, audit: Audit, tame_version: str, *, include_tm: bool) -> None:
     """Write an audit as JSON Lines. `include_tm` stores training-target text."""
     destination = Path(path)
     if include_tm and audit.tm is not None and len(audit.tm) != len(audit.segments):
         raise ValueError("tm must have one entry per segment")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    handle, name = tempfile.mkstemp(dir=destination.parent, prefix=f".{destination.name}.")
-    temporary = Path(name)
     gz = destination.name.endswith(".gz")
     mode = "none" if audit.tm is None else "included" if include_tm else "omitted"
     digest = sha256()
-    try:
-        with os.fdopen(handle, "wb") as raw:
-            stream = gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") if gz else raw
+    with atomic_write(destination) as raw:
+        compressed = gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") if gz else None
+        with compressed or nullcontext(raw) as stream:
 
             def put(record: dict[str, Any]) -> None:
                 line = (json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n").encode()
                 digest.update(line)
                 stream.write(line)
 
-            try:
-                header: dict[str, Any] = {"format": _FORMAT, "version": CACHE_VERSION}
-                header["tame_version"] = tame_version
-                header["unicode_version"] = audit.unicode_version
-                header["config"] = asdict(audit.config)
-                header["data"] = asdict(audit.data)
-                header["tm"] = mode
-                put(header)
-                for index, segment in enumerate(audit.segments):
-                    record: dict[str, Any] = {"index": index, **asdict(segment)}
-                    if include_tm and audit.tm is not None:
-                        record["tm"] = audit.tm[index]
-                    put(record)
-                stream.write((json.dumps({"sha256": digest.hexdigest()}) + "\n").encode())
-            finally:
-                if gz:
-                    stream.close()
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
+            put(
+                {
+                    "format": _FORMAT,
+                    "version": CACHE_VERSION,
+                    "tame_version": tame_version,
+                    "unicode_version": audit.unicode_version,
+                    "config": asdict(audit.config),
+                    "data": asdict(audit.data),
+                    "tm": mode,
+                }
+            )
+            for index, segment in enumerate(audit.segments):
+                record: dict[str, Any] = {"index": index, **asdict(segment)}
+                if include_tm and audit.tm is not None:
+                    record["tm"] = audit.tm[index]
+                put(record)
+            stream.write((json.dumps({"sha256": digest.hexdigest()}) + "\n").encode())
 
 
 def read_cache(path: str | Path) -> Audit:
@@ -120,7 +130,10 @@ def _keys(value: object, names: Any, where: str) -> dict[str, Any]:
 def _one(value: object, kind: Any, where: str) -> Any:
     if kind is str and type(value) is str:
         # A JSON escape can hold a lone surrogate, which no UTF-8 file can store.
-        _need(_encodable(value), where, "must be valid UTF-8")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise FormatError(f"{where}: must be valid UTF-8") from None
         return value
     if kind in (int, str, bool, list) and type(value) is kind:
         return value
@@ -130,14 +143,6 @@ def _one(value: object, kind: Any, where: str) -> Any:
     if kind == "hash" and type(value) is str and len(value) == 64 and set(value) <= _HEX:
         return value
     raise FormatError(f"{where}: must be {kind.__name__ if isinstance(kind, type) else kind}")
-
-
-def _encodable(value: str) -> bool:
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 def _header(value: object, where: str) -> tuple[Config, str, DataInfo, str]:

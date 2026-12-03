@@ -83,19 +83,15 @@ class SacreMetric:
     def _probe(self) -> Any:
         """Check the private hooks on a blank segment and return their score object."""
         try:
-            raw = self._extract([""], None)
-            rows = np.asarray(raw, dtype=np.float64)
-        except (TypeError, ValueError) as exc:
-            raise _unsupported() from exc
-        if rows.shape != (1, self._columns):
-            raise _unsupported()
-        try:
+            rows = np.asarray(self._extract([""], None), dtype=np.float64)
+            if rows.shape != (1, self._columns):
+                raise _unsupported()
             result = self._compute(rows.sum(axis=0))
         except (TypeError, ValueError) as exc:
             raise _unsupported() from exc
-        if not isinstance(getattr(result, "name", None), str):
-            raise _unsupported()
-        if not isinstance(getattr(result, "score", None), float):
+        if not isinstance(getattr(result, "name", None), str) or not isinstance(
+            getattr(result, "score", None), float
+        ):
             raise _unsupported()
         return result
 
@@ -105,8 +101,7 @@ class SacreMetric:
             raise InputError(
                 f"got {len(hypotheses)} hypotheses for {self._segments} reference segments"
             )
-        raw = self._extract(hypotheses, None)
-        return np.asarray(raw, dtype=np.float64)
+        return np.asarray(self._extract(hypotheses, None), dtype=np.float64)
 
     def score(self, totals: FloatArray) -> float:
         return float(self._compute(totals).score)
@@ -126,10 +121,7 @@ class MeanMetric:
         values = np.asarray(scores, dtype=np.float64)
         if not np.all(np.isfinite(values)):
             raise InputError(f"{self.name} scores must be finite")
-        rows = np.empty((values.size, 2), dtype=np.float64)
-        rows[:, 0] = values
-        rows[:, 1] = 1.0
-        return rows
+        return np.column_stack([values, np.ones_like(values)])
 
     def score(self, totals: FloatArray) -> float:
         return float(totals[0] / totals[1])

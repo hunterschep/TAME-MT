@@ -116,15 +116,14 @@ def _threshold_label(side: str, key: str) -> str:
 
 
 def _threshold_lines(sides: Sequence[tuple[str, Summary]], config: Config) -> list[str]:
-    keys: list[str] = []
-    for threshold in config.leak_thresholds:
-        key = repr(threshold)
-        if key not in keys and any(key in summary.at_least for _, summary in sides):
-            keys.append(key)
-    for _, summary in sides:
-        for key in summary.at_least:
-            if key not in keys:
-                keys.append(key)
+    # Configured thresholds come first, then any others the summaries hold.
+    configured = [repr(threshold) for threshold in config.leak_thresholds]
+    found = [key for _, summary in sides for key in summary.at_least]
+    keys = [
+        key
+        for key in dict.fromkeys(configured + found)
+        if any(key in summary.at_least for _, summary in sides)
+    ]
     if not keys:
         return []
     widths = [max(len(_threshold_label(name, key)) for name, _ in sides) for key in keys]
