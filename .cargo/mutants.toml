@@ -18,4 +18,27 @@ exclude_re = [
     "index.rs.* replace \\+ with [-*]$",
     # Reaching this limit takes more than 4 billion rows.
     "index.rs.* replace > with (==|>=) in build$",
+    # One more row per batch, or rounds sized differently, gives the same index.
+    "index.rs.* replace < with <= in build_partition$",
+    "index.rs.* replace \\* with \\+ in build_side$",
+    # Merge ranges only split work; any split, even one range, merges the same grams.
+    "index.rs.* in cut_ranges$",
+    # Picking an equal gram from another run gives the same gram.
+    "index.rs.* replace < with <= in next_gram$",
+    # Extra padding before a section; readers derive offsets the same way.
+    "format.rs.* replace - with [+/] in layout$",
+    # These only weaken pruning: rows stay unresolved, or early stops are skipped,
+    # and bounds from partial counts plus unapplied grams are still upper bounds.
+    "query.rs.* replace && with \\|\\| in try_stop$",
+    "query.rs.* delete ! in Scan<'a>::score_row$",
+    "query.rs.* replace Scan<'a>::settle -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "query.rs.* replace < with <= in Scan<'a>::advance_to$",
+    # Seeds only choose which rows to score first; any choice keeps the bounds valid.
+    "query.rs.* in seed_best$",
+    "query.rs.* replace \\|\\| with && in evaluate$",
+    # The last bound in try_stop repeats the row loop above it, which covers every row.
+    "query.rs:32[89]:.* in try_stop$",
+    # Rows reaching these checks always score above 0.
+    "query.rs.* replace > with >= in score_complete$",
+    "query.rs:402:19: replace > with >= in update$",
 ]
