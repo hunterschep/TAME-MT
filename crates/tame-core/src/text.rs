@@ -4,8 +4,8 @@ use std::borrow::Cow;
 
 use icu_casemap::CaseMapperBorrowed;
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+use icu_properties::CodePointMapData;
 use icu_properties::props::GeneralCategory;
-use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 
 use crate::{Fingerprint, Settings};
 
@@ -24,12 +24,7 @@ pub fn normalize(line: &str, settings: &Settings) -> String {
         };
     }
 
-    let nfkc = ComposingNormalizerBorrowed::new_nfkc();
-    let nfd = DecomposingNormalizerBorrowed::new_nfd();
-    let case = CaseMapperBorrowed::new();
-    let categories = CodePointMapData::<GeneralCategory>::new();
-
-    let mut text = nfkc.normalize(line);
+    let mut text = ComposingNormalizerBorrowed::new_nfkc().normalize(line);
 
     if settings.normalize_punctuation
         && let Some(mapped) = map_punctuation(&text)
@@ -38,11 +33,11 @@ pub fn normalize(line: &str, settings: &Settings) -> String {
     }
 
     if settings.lowercase {
-        text = Cow::Owned(fold_twice(&text, &case, &nfkc));
+        text = Cow::Owned(fold_twice(&text));
     }
 
     if settings.strip_diacritics
-        && let Some(stripped) = strip_diacritics(&text, &nfd, &nfkc, categories)
+        && let Some(stripped) = strip_diacritics(&text)
     {
         text = Cow::Owned(stripped);
     }
@@ -51,11 +46,9 @@ pub fn normalize(line: &str, settings: &Settings) -> String {
 }
 
 /// Applies full case folding and NFKC twice, as step 3 requires.
-fn fold_twice(
-    text: &str,
-    case: &CaseMapperBorrowed<'_>,
-    nfkc: &ComposingNormalizerBorrowed<'_>,
-) -> String {
+fn fold_twice(text: &str) -> String {
+    let case = CaseMapperBorrowed::new();
+    let nfkc = ComposingNormalizerBorrowed::new_nfkc();
     let folded = case.fold_string(text);
     let normalized = nfkc.normalize(&folded);
     let folded = case.fold_string(&normalized);
@@ -66,19 +59,19 @@ fn fold_twice(
 ///
 /// The input is already NFKC, so NFD followed by NFKC is the identity when no
 /// mark is removed.
-fn strip_diacritics(
-    text: &str,
-    nfd: &DecomposingNormalizerBorrowed<'_>,
-    nfkc: &ComposingNormalizerBorrowed<'_>,
-    categories: CodePointMapDataBorrowed<'_, GeneralCategory>,
-) -> Option<String> {
+fn strip_diacritics(text: &str) -> Option<String> {
+    let categories = CodePointMapData::<GeneralCategory>::new();
     let is_mark = |ch: char| categories.get(ch) == GeneralCategory::NonspacingMark;
-    let decomposed = nfd.normalize(text);
+    let decomposed = DecomposingNormalizerBorrowed::new_nfd().normalize(text);
     if !decomposed.chars().any(is_mark) {
         return None;
     }
     let stripped: String = decomposed.chars().filter(|ch| !is_mark(*ch)).collect();
-    Some(nfkc.normalize(&stripped).into_owned())
+    Some(
+        ComposingNormalizerBorrowed::new_nfkc()
+            .normalize(&stripped)
+            .into_owned(),
+    )
 }
 
 /// Replaces the punctuation listed in step 2, returning `None` if none occurs.

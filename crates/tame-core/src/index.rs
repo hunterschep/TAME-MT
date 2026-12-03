@@ -68,7 +68,7 @@ fn build_side(settings: &Settings, lines: Lines) -> Side {
     let partitions = (workers * rounds).min(rows.max(1));
     let part_rows = rows.div_ceil(partitions);
 
-    let parts: Vec<(Run, Vec<u32>, Vec<Fingerprint>)> = (0..partitions)
+    let parts: Vec<Partition> = (0..partitions)
         .into_par_iter()
         .map(|part| {
             let first = (part * part_rows).min(rows);
@@ -136,15 +136,9 @@ fn build_partition(settings: &Settings, lines: &Lines, first: usize, end: usize)
         }
         runs = merged;
     }
-    let run = match runs.pop() {
-        Some(run) => run,
-        None => Run {
-            first_row: first as u32,
-            grams: Vec::new(),
-            starts: vec![0],
-            rows: Vec::new(),
-        },
-    };
+    let run = runs
+        .pop()
+        .unwrap_or_else(|| run_from_pairs(&[], first as u32));
     (run, gram_counts, fingerprints)
 }
 
@@ -197,8 +191,13 @@ fn merge_pair(left: Run, right: Run) -> Run {
     starts.push(0);
     let mut rows = Vec::with_capacity(left.rows.len() + right.rows.len());
     let (mut i, mut j) = (0, 0);
-    while i < left.grams.len() && j < right.grams.len() {
-        match left.grams[i].cmp(&right.grams[j]) {
+    while i < left.grams.len() || j < right.grams.len() {
+        let order = match (left.grams.get(i), right.grams.get(j)) {
+            (Some(a), Some(b)) => a.cmp(b),
+            (Some(_), None) => Ordering::Less,
+            _ => Ordering::Greater,
+        };
+        match order {
             Ordering::Less => {
                 append_gram(&mut grams, &mut starts, &mut rows, &left, i);
                 i += 1;
@@ -216,14 +215,6 @@ fn merge_pair(left: Run, right: Run) -> Run {
                 j += 1;
             }
         }
-    }
-    while i < left.grams.len() {
-        append_gram(&mut grams, &mut starts, &mut rows, &left, i);
-        i += 1;
-    }
-    while j < right.grams.len() {
-        append_gram(&mut grams, &mut starts, &mut rows, &right, j);
-        j += 1;
     }
     Run {
         first_row: left.first_row,

@@ -109,11 +109,10 @@ fn layout(header_len: usize, header: &Header) -> Result<Layout> {
         }
     }
     let length = ranges.last().map_or(cursor, |range| range.end);
-    let file_length = u64::try_from(length).map_err(|_| too_large())?;
     Ok(Layout {
         ranges,
         header_len,
-        file_length,
+        file_length: length as u64,
     })
 }
 
@@ -154,9 +153,8 @@ impl MappedIndex {
         let map = map_file(&file).map_err(io_err(path))?;
         let (header_len, header) = parse_header(&map)?;
         let spans = layout(header_len, &header)?;
-        let real = u64::try_from(map.len()).map_err(|_| too_large())?;
-        let ok = real == spans.file_length;
-        check(ok, "index length does not match its sections")?;
+        let matches = map.len() as u64 == spans.file_length;
+        check(matches, "index length does not match its sections")?;
         let source = &spans.ranges[..SECTION_COUNT];
         check_casts(&map, source, "source")?;
         let rows = check_lengths(&side_view(&map, source), "source")?;
@@ -169,13 +167,11 @@ impl MappedIndex {
     }
 
     pub fn view(&self) -> IndexView<'_> {
-        let target = self.spans.target();
-        let target = target.map(|spans| side_view(&self.map, spans));
         let source = &self.spans.ranges[..SECTION_COUNT];
         IndexView {
             settings: &self.header.settings,
             source: side_view(&self.map, source),
-            target,
+            target: self.spans.target().map(|spans| side_view(&self.map, spans)),
         }
     }
 
@@ -313,27 +309,17 @@ fn side_sections<'a>(view: SideView<'a>) -> [&'a [u8]; SECTION_COUNT] {
 
 /// Pairs section lengths with their hashes for the header.
 fn make_sections(parts: &[&[u8]], hashes: &[blake3::Hash]) -> Result<Sections> {
-    let lengths = parts
+    let sections: Vec<Section> = parts
         .iter()
-        .map(|part| u64::try_from(part.len()).map_err(|_| too_large()));
-    let lengths: Vec<u64> = lengths.collect::<Result<_>>()?;
-    let hex: Vec<String> = hashes
-        .iter()
-        .map(|hash| hash.to_hex().to_string())
-        .collect();
-    let sections: Vec<Section> = lengths
-        .into_iter()
-        .zip(hex)
-        .map(|(length, hash)| Section { length, hash })
+        .zip(hashes)
+        .map(|(part, hash)| Section {
+            length: part.len() as u64,
+            hash: hash.to_hex().to_string(),
+        })
         .collect();
     sections
         .try_into()
         .map_err(|_| Error::Format("wrong section count".into()))
-}
-
-fn write_bytes(file: &mut File, bytes: &[u8], path: &str) -> Result<()> {
-    file.write_all(bytes)
-        .map_err(|e| Error::Io(path.to_string(), e))
 }
 
 #[allow(unsafe_code)]
@@ -354,9 +340,10 @@ pub fn save(index: &IndexView<'_>, path: &Path) -> Result<()> {
     let mut parts = side_sections(index.source).to_vec();
     parts.extend(index.target.map(side_sections).unwrap_or_default());
     let hashes: Vec<blake3::Hash> = parts.par_iter().map(|part| blake3::hash(part)).collect();
-    let target = index.target;
-    let target = target.map(|_| make_sections(&parts[SECTION_COUNT..], &hashes[SECTION_COUNT..]));
-    let target = target.transpose()?;
+    let target = index
+        .target
+        .map(|_| make_sections(&parts[SECTION_COUNT..], &hashes[SECTION_COUNT..]))
+        .transpose()?;
     let header = Header {
         unicode_version: UNICODE_VERSION.to_string(),
         settings: index.settings.clone(),
@@ -373,35 +360,34 @@ pub fn save(index: &IndexView<'_>, path: &Path) -> Result<()> {
 
 fn write_atomically(path: &Path, header: &[u8], layout: &Layout, parts: &[&[u8]]) -> Result<()> {
     let Some(file_name) = path.file_name() else {
-        let error = io::Error::from(io::ErrorKind::InvalidInput);
-        return Err(Error::Io(path.display().to_string(), error));
+        return Err(io_err(path)(io::ErrorKind::InvalidInput.into()));
     };
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let file_name = file_name.to_string_lossy();
     let name = format!(".{file_name}.{pid}.{unique}.tmp");
     let temp = path.with_file_name(name);
-    let display = path.display().to_string();
+    let io = io_err(path);
     let written = (|| -> Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        let opened = options.open(&temp);
-        let mut file = opened.map_err(|e| Error::Io(display.clone(), e))?;
-        write_bytes(&mut file, MAGIC, &display)?;
-        write_bytes(&mut file, &VERSION.to_le_bytes(), &display)?;
+        let mut file = options.open(&temp).map_err(&io)?;
+        let mut put = |bytes: &[u8]| file.write_all(bytes).map_err(&io);
+        put(MAGIC)?;
+        put(&VERSION.to_le_bytes())?;
         let header_len = u32::try_from(header.len()).map_err(|_| too_large())?;
-        write_bytes(&mut file, &header_len.to_le_bytes(), &display)?;
-        write_bytes(&mut file, blake3::hash(header).as_bytes(), &display)?;
-        write_bytes(&mut file, header, &display)?;
+        put(&header_len.to_le_bytes())?;
+        put(blake3::hash(header).as_bytes())?;
+        put(header)?;
         let mut cursor = header.len().checked_add(PREAMBLE).ok_or_else(too_large)?;
         for (range, part) in layout.ranges.iter().zip(parts) {
             let gap = range.start.checked_sub(cursor).ok_or_else(too_large)?;
-            write_bytes(&mut file, ZEROS.get(..gap).ok_or_else(too_large)?, &display)?;
-            write_bytes(&mut file, part, &display)?;
+            put(ZEROS.get(..gap).ok_or_else(too_large)?)?;
+            put(part)?;
             cursor = range.end;
         }
-        file.flush().map_err(|e| Error::Io(display.clone(), e))?;
-        file.sync_all().map_err(|e| Error::Io(display.clone(), e))
+        file.flush().map_err(&io)?;
+        file.sync_all().map_err(&io)
     })();
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temp);
@@ -409,12 +395,12 @@ fn write_atomically(path: &Path, header: &[u8], layout: &Layout, parts: &[&[u8]]
     }
     std::fs::rename(&temp, path).map_err(|error| {
         let _ = std::fs::remove_file(&temp);
-        Error::Io(path.display().to_string(), error)
+        io(error)
     })
 }
 
 fn verify_postings(side: &SideView<'_>, name: &str) -> Result<()> {
-    let postings = u64::try_from(side.postings.len()).map_err(|_| too_large())?;
+    let postings = side.postings.len() as u64;
     let span = side.offsets.first() == Some(&0) && side.offsets.last() == Some(&postings);
     check(span, format!("{name} offsets do not span the postings"))?;
     let rows = side.gram_counts.len();
@@ -450,7 +436,7 @@ fn verify_postings(side: &SideView<'_>, name: &str) -> Result<()> {
 }
 
 fn verify_text(side: &SideView<'_>, name: &str) -> Result<()> {
-    let text = u64::try_from(side.text.len()).map_err(|_| too_large())?;
+    let text = side.text.len() as u64;
     let ends = side.ends.last().is_some_and(|&last| last == text);
     let empty = side.ends.is_empty() && side.text.is_empty();
     let msg = format!("{name} ends do not end at the text length");
