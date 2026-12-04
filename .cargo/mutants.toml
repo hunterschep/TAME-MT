@@ -36,8 +36,6 @@ exclude_re = [
     # Seeds only choose which rows to score first; any choice keeps the bounds valid.
     "query.rs.* in seed_best$",
     "query.rs.* replace \\|\\| with && in evaluate$",
-    # The last bound in try_stop repeats the row loop above it, which covers every row.
-    "query.rs:32[89]:.* in try_stop$",
     # Rows reaching these checks always score above 0.
     "query.rs.* replace > with >= in score_complete$",
     "query.rs:402:19: replace > with >= in update$",
