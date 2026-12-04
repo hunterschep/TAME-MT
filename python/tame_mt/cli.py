@@ -7,7 +7,6 @@ import contextlib
 import os
 import platform
 import sys
-import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +16,7 @@ import numpy
 import sacrebleu
 
 from tame_mt.api import Index, __version__, audit, check_settings, read_lines, score
-from tame_mt.artifact import read_cache, write_segments
+from tame_mt.artifact import atomic_write, read_cache, write_segments
 from tame_mt.errors import TameError
 from tame_mt.metrics import parse_scores
 from tame_mt.report import render, to_json
@@ -216,9 +215,11 @@ def _run_analysis(args: argparse.Namespace) -> int:
     if args.segments_out is not None:
         write_segments(args.segments_out, found, __version__, include_tm=False)
     if args.tm_out is not None:
-        _write_text(Path(args.tm_out), "".join(f"{line}\n" for line in found.tm or ()))
+        with atomic_write(Path(args.tm_out)) as stream:
+            stream.write("".join(f"{line}\n" for line in found.tm or ()).encode())
     if args.json_out is not None:
-        _write_text(Path(args.json_out), to_json(report))
+        with atomic_write(Path(args.json_out)) as stream:
+            stream.write(to_json(report).encode())
     if not args.quiet:
         sys.stdout.write(render(report))
         sys.stdout.flush()
@@ -259,7 +260,7 @@ def _config_changes(args: argparse.Namespace) -> dict[str, Any]:
     if args.threads is not None and args.threads < 1:
         raise TameError("--threads must be at least 1")
     if args.ngram_orders is not None:
-        changes["ngram_orders"] = _parse_orders(args.ngram_orders)
+        changes["ngram_orders"] = _parse_list(args.ngram_orders, "--ngram-orders", int, "integers")
     if args.normalize is not None:
         chosen = _parse_normalize(args.normalize)
         changes["lowercase"] = "lower" in chosen
@@ -270,12 +271,14 @@ def _config_changes(args: argparse.Namespace) -> dict[str, Any]:
     if args.metrics is not None:
         changes["metrics"] = tuple(args.metrics.split(",")) if args.metrics else ()
     if args.bins is not None:
-        bins = _parse_numbers(args.bins, "--bins")
+        bins = _parse_list(args.bins, "--bins", float, "numbers")
         if len(bins) != 2:
             raise TameError(f"--bins expects FAR,NEAR, got {args.bins!r}")
         changes["far_threshold"], changes["near_threshold"] = bins
     if args.leak_thresholds is not None:
-        changes["leak_thresholds"] = _parse_numbers(args.leak_thresholds, "--leak-thresholds")
+        changes["leak_thresholds"] = _parse_list(
+            args.leak_thresholds, "--leak-thresholds", float, "numbers"
+        )
     if args.clean_threshold is not None:
         changes["clean_threshold"] = args.clean_threshold
     if args.bleu_tokenize is not None:
@@ -285,13 +288,6 @@ def _config_changes(args: argparse.Namespace) -> dict[str, Any]:
     return changes
 
 
-def _parse_orders(value: str) -> tuple[int, ...]:
-    try:
-        return tuple(int(part) for part in value.split(","))
-    except ValueError:
-        raise TameError(f"--ngram-orders expects integers, got {value!r}") from None
-
-
 def _parse_normalize(value: str) -> list[str]:
     chosen = value.split(",") if value else []
     if len(set(chosen)) != len(chosen) or not set(chosen) <= {"lower", "diacritics", "punct"}:
@@ -299,11 +295,11 @@ def _parse_normalize(value: str) -> list[str]:
     return chosen
 
 
-def _parse_numbers(value: str, option: str) -> tuple[float, ...]:
+def _parse_list(value: str, option: str, kind: Callable[[str], Any], noun: str) -> tuple[Any, ...]:
     try:
-        return tuple(float(part) for part in value.split(","))
+        return tuple(kind(part) for part in value.split(","))
     except ValueError:
-        raise TameError(f"{option} expects numbers, got {value!r}") from None
+        raise TameError(f"{option} expects {noun}, got {value!r}") from None
 
 
 def _parse_hypotheses(values: Sequence[str]) -> list[tuple[str, str]]:
@@ -373,19 +369,6 @@ def _same_file(first: Path, second: Path) -> bool:
         and sys.platform in ("darwin", "win32")
         and str(first.resolve()).casefold() == str(second.resolve()).casefold()
     )
-
-
-def _write_text(path: Path, text: str) -> None:
-    """Replace `path` only after writing the whole text."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    temporary = Path(name)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _silence_stdout() -> None:

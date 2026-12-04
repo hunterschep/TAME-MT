@@ -72,11 +72,9 @@ impl Lines {
 
     /// Returns line `index`. Panics if it is out of range, like slice indexing.
     pub fn get(&self, index: usize) -> &str {
-        let start = if index == 0 {
-            0
-        } else {
-            self.ends[index - 1] as usize
-        };
+        let start = index
+            .checked_sub(1)
+            .map_or(0, |last| self.ends[last] as usize);
         &self.text[start..self.ends[index] as usize]
     }
 
