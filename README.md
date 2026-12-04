@@ -21,7 +21,7 @@ tame-mt score --train-src examples/toy/train.src --train-tgt examples/toy/train.
 Output, shortened with `...`:
 
 ```text
-TAME-MT 1.0.1
+TAME-MT 1.0.2
 ...
 Exposure
 --------

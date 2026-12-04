@@ -21,4 +21,4 @@ workspace = true
 blake3 = "1.8.9"
 pyo3 = { version = "0.30.1", features = ["extension-module", "abi3-py311"] }
 rayon = "1.12.0"
-tame-core = { version = "1.0.1", path = "../tame-core" }
+tame-core = { version = "1.0.2", path = "../tame-core" }

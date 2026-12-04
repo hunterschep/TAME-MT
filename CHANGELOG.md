@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.0.2 - 2026-12-03
 
-- `index build` peaks at 1.7 GiB instead of 4.7 GiB on 1M pairs. The index file and all
-  results are byte for byte the same.
+- `index build` peaks at 1.7 GiB instead of 4.7 GiB on 1M pairs. It writes the same
+  index file, and no reported value changes.
 
 ## 1.0.1 - 2026-12-03
 
