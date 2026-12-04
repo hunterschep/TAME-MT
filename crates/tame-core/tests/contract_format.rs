@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use common::{index, strings};
 use tame_core::format::{MappedIndex, save};
-use tame_core::{Error, Index, Settings};
+use tame_core::index::{build, build_to_file};
+use tame_core::{Error, Index, Lines, Settings};
 
 fn sample(has_target: bool) -> Index {
     let source = strings(&["abcdef", "", "測試 句子", "abcd"]);
@@ -88,6 +89,41 @@ fn saves_the_same_bytes_and_replaces_files_atomically() {
         save(&sample(true).view(), &missing),
         Err(Error::Io(..))
     ));
+}
+
+#[test]
+fn building_straight_to_a_file_gives_the_same_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = |seed: usize| -> Vec<String> {
+        (0..4000)
+            .map(|row| {
+                let mix = (row * 7919 + seed) * 2654435761 % 100_003;
+                format!("w{} x{} y{}", mix % 997, mix % 31, row % 10_007)
+            })
+            .collect()
+    };
+    let (source, target) = (words(1), words(2));
+    let settings = Settings::default();
+    let cases = [
+        (Vec::new(), None),
+        (source.clone(), None),
+        (source.clone(), Some(target.clone())),
+    ];
+    for (source, target) in cases {
+        let source: Lines = source.iter().collect();
+        let target: Option<Lines> = target.map(|lines| lines.iter().collect());
+        let built = build(&settings, source.clone(), target.clone()).unwrap();
+        let wanted = saved(&built, dir.path());
+        let wanted = std::fs::read(wanted).unwrap();
+        let path = dir.path().join("direct.tameidx");
+        build_to_file(&settings, source, target, &path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), wanted);
+        MappedIndex::open(&path).unwrap().verify().unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+    let bad = build_to_file(&settings, Lines::default(), None, &dir.path().join("a/b"));
+    assert!(matches!(bad, Err(Error::Io(..))));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 #[test]

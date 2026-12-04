@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2 - 2026-12-03
+
+- `index build` peaks at 1.7 GiB instead of 4.7 GiB on 1M pairs. It writes the same
+  index file, and no reported value changes.
+
 ## 1.0.1 - 2026-12-03
 
 - Simpler engine and package code. Every reported value is the same as in 1.0.0.
