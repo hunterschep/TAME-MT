@@ -131,6 +131,18 @@ threads; the default is automatic. Memory grows with training rows, test
 segments, and bootstrap samples; `--bootstrap 0` turns off intervals and reduces
 memory and run time.
 
+For scale, with 1M real German-English training pairs and 2,000 test pairs on an
+Apple M3 Max:
+
+| Step | Time | Peak memory |
+| --- | --- | --- |
+| `index build` (1.8 GB file) | 3.9 s | 4.7 GiB |
+| `audit --index` | 5.1 s | 2.0 GiB |
+| `audit` without an index | 7.2 s | 4.7 GiB |
+
+Building is the memory peak. The saved index is memory-mapped, so later audits
+need less memory.
+
 **Files that can contain training text:** the index from `index build` or `--index`,
 the cache from `--cache-out`, and the TM output from `--tm-out`. The JSON report
 and `--segments-out` do not contain corpus text. Training text may be restricted

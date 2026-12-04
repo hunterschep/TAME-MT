@@ -39,8 +39,6 @@ struct Scan<'a> {
     visited: u64,
     /// Posting entries of all matched query grams.
     total: u64,
-    /// Largest gram count in `side`, used to bound rows that were never touched.
-    max_row_grams: usize,
     /// Distinct grams in the whole query text, including grams the index lacks.
     query_grams: usize,
     /// Shared count per row after `applied` grams, or the exact count once resolved.
@@ -56,13 +54,7 @@ struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
-    fn new(
-        side: &'a SideView<'a>,
-        orders: &[u8],
-        text: &str,
-        grams: &mut Vec<Gram>,
-        max_row_grams: usize,
-    ) -> Self {
+    fn new(side: &'a SideView<'a>, orders: &[u8], text: &str, grams: &mut Vec<Gram>) -> Self {
         gram_set(text, orders, grams);
         let mut positions = Vec::with_capacity(grams.len());
         let mut total = 0u64;
@@ -82,7 +74,6 @@ impl<'a> Scan<'a> {
             applied: 0,
             visited: 0,
             total,
-            max_row_grams,
             query_grams: grams.len(),
             shared: vec![0; side.rows()],
             resolved: vec![false; side.rows()],
@@ -176,25 +167,21 @@ impl<'a> Scan<'a> {
 /// Returns the exposure of each query, in order. Runs on the current Rayon thread pool.
 pub fn query_batch(index: &IndexView<'_>, queries: &[Query]) -> Result<Vec<Exposure>> {
     index.settings.validate()?;
-    let source_max = validate_side(&index.source)?;
-    let mut target_max = 0;
+    validate_side(&index.source)?;
     if let Some(target) = &index.target {
-        target_max = validate_side(target)?;
+        validate_side(target)?;
         if target.rows() != index.source.rows() {
             return Err(Error::Format(
                 "index sides have different row counts".into(),
             ));
         }
     }
-    let run_query = |grams: &mut Vec<Gram>, query: &Query| {
-        search(index, query, grams, [source_max, target_max])
-    };
+    let run_query = |grams: &mut Vec<Gram>, query: &Query| search(index, query, grams);
     queries.par_iter().map_init(Vec::new, run_query).collect()
 }
 
-/// Checks index array values and returns the largest row n-gram count; posting row
-/// numbers are checked as they are read.
-fn validate_side(side: &SideView<'_>) -> Result<usize> {
+/// Checks index array values; posting row numbers are checked as they are read.
+fn validate_side(side: &SideView<'_>) -> Result<()> {
     let rows = side.rows();
     let valid = u32::try_from(rows).is_ok()
         && side.fingerprints.len() == rows
@@ -206,20 +193,15 @@ fn validate_side(side: &SideView<'_>) -> Result<usize> {
     if !valid {
         return Err(Error::Format("index arrays are inconsistent".into()));
     }
-    Ok(side.gram_counts.iter().copied().max().unwrap_or(0) as usize)
+    Ok(())
 }
 
-fn search(
-    index: &IndexView<'_>,
-    query: &Query,
-    grams: &mut Vec<Gram>,
-    maxes: [usize; 2],
-) -> Result<Exposure> {
+fn search(index: &IndexView<'_>, query: &Query, grams: &mut Vec<Gram>) -> Result<Exposure> {
     let orders = &index.settings.orders;
     let mut exposure = Exposure::default();
     let mut source = None;
     if !query.source.is_empty() {
-        let mut scan = Scan::new(&index.source, orders, &query.source, grams, maxes[0]);
+        let mut scan = Scan::new(&index.source, orders, &query.source, grams);
         let mut best = NO_MATCH;
         scan_side(&mut scan, &mut best, 0, None)?;
         exposure.source = Some(best);
@@ -235,7 +217,7 @@ fn search(
         if text.is_empty() {
             continue;
         }
-        let mut scan = Scan::new(target, orders, text, grams, maxes[1]);
+        let mut scan = Scan::new(target, orders, text, grams);
         let mut target_best = exposure.target.unwrap_or(NO_MATCH);
         let mut pair_best = exposure.pair.unwrap_or(NO_MATCH);
         // Pair scores can share this pass only when the source counts are complete.
@@ -317,16 +299,14 @@ fn try_stop(scan: &mut Scan<'_>, best: &mut Best, reference: u32) -> Result<bool
     seed_best(scan, best, reference)?;
     let threshold = best.score - SLACK;
     let ratio = threshold / (1.0 + threshold);
-    // A partly counted row may still collect unapplied grams, so it must be scored.
+    // Every row not yet settled, touched or not, is bounded by its own gram count and
+    // the unapplied grams; SLACK keeps the test safe from rounding.
     for row in 0..scan.side.rows() {
         if !scan.resolved[row] && scan.can_reach(row, ratio)? {
             return Ok(false);
         }
     }
-    // A row never touched shares none of the applied grams and can collect at most
-    // min(remaining, max_row_grams) / query_grams; SLACK makes this test rounding-safe.
-    let remaining = scan.positions.len() - scan.applied;
-    Ok((remaining.min(scan.max_row_grams) as f64) / (scan.query_grams as f64) < threshold)
+    Ok(true)
 }
 
 /// Scores the rows with the most shared grams so far, to give the bounds a best to beat.
