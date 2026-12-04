@@ -38,5 +38,5 @@ exclude_re = [
     "query.rs.* replace \\|\\| with && in evaluate$",
     # Rows reaching these checks always score above 0.
     "query.rs.* replace > with >= in score_complete$",
-    "query.rs:402:19: replace > with >= in update$",
+    "query.rs:[0-9]+:19: replace > with >= in update$",
 ]
