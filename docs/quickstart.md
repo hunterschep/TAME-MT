@@ -136,12 +136,13 @@ Apple M3 Max:
 
 | Step | Time | Peak memory |
 | --- | --- | --- |
-| `index build` (1.8 GB file) | 3.9 s | 4.7 GiB |
+| `index build` (1.8 GB file) | 3.9 s | 1.7 GiB |
 | `audit --index` | 5.1 s | 2.0 GiB |
-| `audit` without an index | 7.2 s | 4.7 GiB |
+| `audit` without an index | 7.2 s | 3.9 GiB |
 
-Building is the memory peak. The saved index is memory-mapped, so later audits
-need less memory.
+`index build` writes one side at a time, so it needs far less memory than an audit
+that builds in memory. The saved index is memory-mapped, so later audits need less
+memory.
 
 **Files that can contain training text:** the index from `index build` or `--index`,
 the cache from `--cache-out`, and the TM output from `--tm-out`. The JSON report
