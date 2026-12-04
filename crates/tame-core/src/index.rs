@@ -5,13 +5,16 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
+use crate::format::{SpillWriter, Spilled, save_spilled};
 use crate::grams::gram_set;
-use crate::format::{save, save_spilled, spill};
 use crate::text;
 use crate::{Error, Fingerprint, Gram, Index, Lines, Result, Settings, Side};
 
 /// Partitions stay at or below this many rows so a local row number fits in `u16`.
 const PARTITION_ROWS: usize = u16::MAX as usize + 1;
+
+/// Ranges per thread. A range is the unit of output, so more of them mean smaller waves.
+const RANGES_PER_THREAD: usize = 16;
 
 /// How many pairs a chunk may collect before it is sorted and compressed.
 const PAIR_LIMIT: usize = 1 << 18;
@@ -36,8 +39,10 @@ struct Pair {
 /// Builds an index. The result does not depend on the number of threads.
 pub fn build(settings: &Settings, source: Lines, target: Option<Lines>) -> Result<Index> {
     check_inputs(settings, &source, target.as_ref())?;
-    let source = build_side(settings, source);
-    let target = target.map(|lines| build_side(settings, lines));
+    let source = build_side(settings, source)?;
+    let target = target
+        .map(|lines| build_side(settings, lines))
+        .transpose()?;
     Ok(Index {
         settings: settings.clone(),
         source,
@@ -46,8 +51,7 @@ pub fn build(settings: &Settings, source: Lines, target: Option<Lines>) -> Resul
 }
 
 /// Builds an index and saves it to `path`. The file is the same as `build` and `save`
-/// give, but the first side goes to disk before the second is built, which lowers the
-/// peak memory.
+/// give, but each side is written to disk as it is merged, which lowers the peak memory.
 pub fn build_to_file(
     settings: &Settings,
     source: Lines,
@@ -55,18 +59,17 @@ pub fn build_to_file(
     path: &Path,
 ) -> Result<()> {
     check_inputs(settings, &source, target.as_ref())?;
-    let source = build_side(settings, source);
-    let Some(target) = target else {
-        let index = Index {
-            settings: settings.clone(),
-            source,
-            target: None,
-        };
-        return save(&index.view(), path);
-    };
-    let spilled = spill(&source, path)?;
-    drop(source);
-    save_spilled(settings, &spilled, &build_side(settings, target), path)
+    let source = spill_side(settings, source, path)?;
+    let target = target
+        .map(|lines| spill_side(settings, lines, path))
+        .transpose()?;
+    save_spilled(settings, &source, target.as_ref(), path)
+}
+
+fn spill_side(settings: &Settings, lines: Lines, near: &Path) -> Result<Spilled> {
+    let mut writer = SpillWriter::create(near)?;
+    let (gram_counts, fingerprints) = merge_side(settings, &lines, &mut writer)?;
+    writer.finish(&gram_counts, &fingerprints, &lines)
 }
 
 fn check_inputs(settings: &Settings, source: &Lines, target: Option<&Lines>) -> Result<()> {
@@ -90,7 +93,26 @@ fn check_inputs(settings: &Settings, source: &Lines, target: Option<&Lines>) -> 
     Ok(())
 }
 
-fn build_side(settings: &Settings, lines: Lines) -> Side {
+fn build_side(settings: &Settings, lines: Lines) -> Result<Side> {
+    let mut merged = Merged::default();
+    let (gram_counts, fingerprints) = merge_side(settings, &lines, &mut merged)?;
+    Ok(Side {
+        grams: merged.grams,
+        offsets: merged.offsets,
+        postings: merged.postings,
+        gram_counts,
+        fingerprints,
+        lines,
+    })
+}
+
+/// Indexes the lines and sends the merged grams to `sink`. Returns the per-row counts
+/// and fingerprints.
+fn merge_side(
+    settings: &Settings,
+    lines: &Lines,
+    sink: &mut (impl Sink + Send),
+) -> Result<(Vec<u32>, Vec<Fingerprint>)> {
     let rows = lines.len();
     let workers = rayon::current_num_threads().max(1);
     // Keep every worker busy with the same number of partitions; a row-local id must
@@ -104,7 +126,7 @@ fn build_side(settings: &Settings, lines: Lines) -> Side {
         .map(|part| {
             let first = (part * part_rows).min(rows);
             let end = (first + part_rows).min(rows);
-            build_partition(settings, &lines, first, end)
+            build_partition(settings, lines, first, end)
         })
         .collect();
 
@@ -117,15 +139,8 @@ fn build_side(settings: &Settings, lines: Lines) -> Side {
         fingerprints.extend(prints);
     }
 
-    let (grams, offsets, postings) = merge_runs(&runs);
-    Side {
-        grams,
-        offsets,
-        postings,
-        gram_counts,
-        fingerprints,
-        lines,
-    }
+    merge_runs(&runs, sink)?;
+    Ok((gram_counts, fingerprints))
 }
 
 type Partition = (Run, Vec<u32>, Vec<Fingerprint>);
@@ -257,7 +272,7 @@ fn merge_pair(left: Run, right: Run) -> Run {
 
 /// Splits the gram space so ranges can be merged in parallel.
 fn cut_ranges(runs: &[Run]) -> Vec<(Gram, Option<Gram>)> {
-    let wanted = (rayon::current_num_threads().max(1) * 4).max(1);
+    let wanted = rayon::current_num_threads().max(1) * RANGES_PER_THREAD;
     let per_run = wanted * 2;
     let mut sample = Vec::new();
     for run in runs {
@@ -332,9 +347,7 @@ fn fill_range(
     runs: &[Run],
     lo: Gram,
     hi: Option<Gram>,
-    grams: &mut [Gram],
-    offsets: &mut [u64],
-    postings: &mut [u32],
+    (grams, offsets, postings): &mut Piece,
     base: u64,
 ) {
     let mut cursors = range_cursors(runs, lo, hi);
@@ -359,7 +372,43 @@ fn fill_range(
     }
 }
 
-fn merge_runs(runs: &[Run]) -> (Vec<Gram>, Vec<u64>, Vec<u32>) {
+/// Receives the merged grams of one side, in order.
+pub(crate) trait Sink {
+    /// Called once, before any output, with the final sizes.
+    fn begin(&mut self, grams: usize, postings: u64) -> Result<()>;
+    /// Takes the next grams, their offsets (counted over the whole side), and postings.
+    fn emit(&mut self, grams: &[Gram], offsets: &[u64], postings: &[u32]) -> Result<()>;
+}
+
+/// Collects a side in memory.
+#[derive(Default)]
+struct Merged {
+    grams: Vec<Gram>,
+    offsets: Vec<u64>,
+    postings: Vec<u32>,
+}
+
+impl Sink for Merged {
+    fn begin(&mut self, grams: usize, postings: u64) -> Result<()> {
+        self.grams.reserve_exact(grams);
+        self.offsets.reserve_exact(grams + 1);
+        self.postings.reserve_exact(postings as usize);
+        Ok(())
+    }
+
+    fn emit(&mut self, grams: &[Gram], offsets: &[u64], postings: &[u32]) -> Result<()> {
+        self.grams.extend_from_slice(grams);
+        self.offsets.extend_from_slice(offsets);
+        self.postings.extend_from_slice(postings);
+        Ok(())
+    }
+}
+
+type Piece = (Vec<Gram>, Vec<u64>, Vec<u32>);
+
+/// Merges the runs range by range. A wave of ranges is computed while the previous wave
+/// goes to the sink, so only a few ranges of output exist at once.
+fn merge_runs(runs: &[Run], sink: &mut (impl Sink + Send)) -> Result<()> {
     let total_postings: u64 = runs.iter().map(|run| run.rows.len() as u64).sum();
     let ranges = cut_ranges(runs);
     let counts: Vec<(usize, u64)> = ranges
@@ -367,33 +416,43 @@ fn merge_runs(runs: &[Run]) -> (Vec<Gram>, Vec<u64>, Vec<u32>) {
         .map(|&(lo, hi)| count_range(runs, lo, hi))
         .collect();
     let distinct: usize = counts.iter().map(|&(count, _)| count).sum();
+    sink.begin(distinct, total_postings)?;
 
-    let mut grams: Vec<Gram> = vec![0; distinct];
-    let mut offsets: Vec<u64> = vec![0; distinct + 1];
-    let mut postings: Vec<u32> = vec![0; total_postings as usize];
-
-    let mut jobs = Vec::with_capacity(ranges.len());
+    let wave = rayon::current_num_threads().max(1) * 2;
     let mut base = 0u64;
-    {
-        let mut gram_rest: &mut [Gram] = &mut grams;
-        let mut offset_rest: &mut [u64] = &mut offsets;
-        let mut posting_rest: &mut [u32] = &mut postings;
-        for (&(lo, hi), &(count, count_postings)) in ranges.iter().zip(&counts) {
-            let (gram_slice, rest) = gram_rest.split_at_mut(count);
-            gram_rest = rest;
-            let (offset_slice, rest) = offset_rest.split_at_mut(count);
-            offset_rest = rest;
-            let (posting_slice, rest) = posting_rest.split_at_mut(count_postings as usize);
-            posting_rest = rest;
-            jobs.push((lo, hi, gram_slice, offset_slice, posting_slice, base));
-            base += count_postings;
-        }
+    let mut ready: Vec<Piece> = Vec::new();
+    for (ranges, counts) in ranges.chunks(wave).zip(counts.chunks(wave)) {
+        let jobs: Vec<_> = ranges
+            .iter()
+            .zip(counts)
+            .map(|(&(lo, hi), &(count, count_postings))| {
+                let job = (lo, hi, count, count_postings as usize, base);
+                base += count_postings;
+                job
+            })
+            .collect();
+        let (written, made) = rayon::join(
+            || emit_all(sink, &ready),
+            || {
+                jobs.par_iter()
+                    .map(|&(lo, hi, count, postings, base)| {
+                        let mut piece = (vec![0; count], vec![0; count], vec![0; postings]);
+                        fill_range(runs, lo, hi, &mut piece, base);
+                        piece
+                    })
+                    .collect()
+            },
+        );
+        written?;
+        ready = made;
     }
-    jobs.into_par_iter()
-        .for_each(|(lo, hi, gram_slice, offset_slice, posting_slice, base)| {
-            fill_range(runs, lo, hi, gram_slice, offset_slice, posting_slice, base);
-        });
+    emit_all(sink, &ready)?;
     // Each range writes the start of its grams; only the trailing boundary is left.
-    offsets[distinct] = total_postings;
-    (grams, offsets, postings)
+    sink.emit(&[], &[total_postings], &[])
+}
+
+fn emit_all(sink: &mut impl Sink, pieces: &[Piece]) -> Result<()> {
+    pieces
+        .iter()
+        .try_for_each(|(grams, offsets, postings)| sink.emit(grams, offsets, postings))
 }

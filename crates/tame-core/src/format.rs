@@ -6,7 +6,7 @@
 
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,8 +16,9 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::index::Sink;
 use crate::text::UNICODE_VERSION;
-use crate::{Error, Fingerprint, Gram, IndexView, Result, Settings, Side, SideView};
+use crate::{Error, Fingerprint, Gram, IndexView, Lines, Result, Settings, SideView};
 
 const MAGIC: &[u8; 8] = b"TAMEIDX\0";
 const VERSION: u32 = 1;
@@ -351,11 +352,11 @@ pub fn save(index: &IndexView<'_>, path: &Path) -> Result<()> {
     })
 }
 
-/// Writes a built side to a temporary file next to `near`, so that its memory can be
-/// freed before the other side is built. Dropping the result deletes the file.
+/// A merged side written to a temporary file as its sections in order, without padding.
+/// Dropping it deletes the file.
 pub struct Spilled {
     path: PathBuf,
-    sections: Sections,
+    sections: Vec<Section>,
 }
 
 impl Drop for Spilled {
@@ -364,49 +365,140 @@ impl Drop for Spilled {
     }
 }
 
-pub fn spill(side: &Side, near: &Path) -> Result<Spilled> {
-    let parts = side_sections(SideView::from(side));
-    let hashes: Vec<blake3::Hash> = parts.par_iter().map(|part| blake3::hash(part)).collect();
-    let path = temp_path(near, "spill")?;
-    let io = io_err(near);
-    let spilled = Spilled {
-        path,
-        sections: make_sections(&parts, &hashes)?,
-    };
-    let mut file = File::create_new(&spilled.path).map_err(&io)?;
-    for part in parts {
-        file.write_all(part).map_err(&io)?;
-    }
-    Ok(spilled)
+/// Writes the grams, offsets and postings of one side to a temporary file as they are
+/// merged, so that the side never has to be in memory whole.
+pub(crate) struct SpillWriter {
+    spilled: Spilled,
+    file: File,
+    /// Where each of the three sections starts, and where its next bytes go.
+    starts: [u64; 3],
+    cursors: [u64; 3],
+    hashers: [blake3::Hasher; 3],
 }
 
-/// Saves a source side that was spilled earlier together with a target side in memory.
-/// The file is identical to the one `save` writes for both sides.
+impl SpillWriter {
+    /// Creates the temporary file next to `near`.
+    pub(crate) fn create(near: &Path) -> Result<Self> {
+        let path = temp_path(near, "spill")?;
+        let file = File::create_new(&path).map_err(io_err(near))?;
+        Ok(Self {
+            spilled: Spilled {
+                path,
+                sections: Vec::new(),
+            },
+            file,
+            starts: [0; 3],
+            cursors: [0; 3],
+            hashers: std::array::from_fn(|_| blake3::Hasher::new()),
+        })
+    }
+
+    /// Writes the per-row sections and returns the finished spill.
+    pub(crate) fn finish(
+        mut self,
+        gram_counts: &[u32],
+        fingerprints: &[Fingerprint],
+        lines: &Lines,
+    ) -> Result<Spilled> {
+        let path = self.spilled.path.clone();
+        let io = io_err(&path);
+        let mut sections: Vec<Section> = (0..3)
+            .map(|index| Section {
+                length: self.cursors[index] - self.starts[index],
+                hash: self.hashers[index].finalize().to_hex().to_string(),
+            })
+            .collect();
+        let small: [&[u8]; 4] = [
+            bytemuck::cast_slice(gram_counts),
+            bytemuck::cast_slice(fingerprints),
+            lines.text().as_bytes(),
+            bytemuck::cast_slice(lines.ends()),
+        ];
+        self.file
+            .seek(SeekFrom::Start(self.cursors[2]))
+            .map_err(&io)?;
+        for part in small {
+            self.file.write_all(part).map_err(&io)?;
+            sections.push(Section {
+                length: part.len() as u64,
+                hash: blake3::hash(part).to_hex().to_string(),
+            });
+        }
+        self.spilled.sections = sections;
+        Ok(self.spilled)
+    }
+}
+
+impl Sink for SpillWriter {
+    fn begin(&mut self, grams: usize, _postings: u64) -> Result<()> {
+        let grams = grams as u64;
+        let offsets = grams * size_of::<Gram>() as u64;
+        let postings = offsets + (grams + 1) * size_of::<u64>() as u64;
+        self.starts = [0, offsets, postings];
+        self.cursors = self.starts;
+        Ok(())
+    }
+
+    fn emit(&mut self, grams: &[Gram], offsets: &[u64], postings: &[u32]) -> Result<()> {
+        let parts: [&[u8]; 3] = [
+            bytemuck::cast_slice(grams),
+            bytemuck::cast_slice(offsets),
+            bytemuck::cast_slice(postings),
+        ];
+        for (index, part) in parts.into_iter().enumerate() {
+            if part.is_empty() {
+                continue;
+            }
+            let io = io_err(&self.spilled.path);
+            self.file
+                .seek(SeekFrom::Start(self.cursors[index]))
+                .map_err(&io)?;
+            self.file.write_all(part).map_err(&io)?;
+            self.hashers[index].update(part);
+            self.cursors[index] += part.len() as u64;
+        }
+        Ok(())
+    }
+}
+
+/// Saves spilled sides as one index file, which is the same file `save` writes for the
+/// same sides.
 pub fn save_spilled(
     settings: &Settings,
     source: &Spilled,
-    target: &Side,
+    target: Option<&Spilled>,
     path: &Path,
 ) -> Result<()> {
-    let parts = side_sections(SideView::from(target));
-    let hashes: Vec<blake3::Hash> = parts.par_iter().map(|part| blake3::hash(part)).collect();
-    let target_sections = make_sections(&parts, &hashes)?;
-    let mut spill = File::open(&source.path).map_err(io_err(path))?;
+    let sides: Vec<&Spilled> = std::iter::once(source).chain(target).collect();
+    let sections = |side: &Spilled| {
+        Sections::try_from(side.sections.clone())
+            .map_err(|_| Error::Format("wrong section count".into()))
+    };
+    let target_sections = target.map(sections).transpose()?;
+    let mut readers = Vec::with_capacity(sides.len());
+    for side in &sides {
+        readers.push(File::open(&side.path).map_err(io_err(path))?);
+    }
     let mut buffer = vec![0u8; COPY_BUFFER];
-    let sections = source.sections.clone();
-    write_index(path, settings, sections, Some(target_sections), |at, file| {
-        let Some(part) = at.checked_sub(SECTION_COUNT) else {
-            let mut left = source.sections[at].length;
+    write_index(
+        path,
+        settings,
+        sections(source)?,
+        target_sections,
+        |at, file| {
+            let (side, part) = (at / SECTION_COUNT, at % SECTION_COUNT);
+            let mut left = sides[side].sections[part].length;
             while left > 0 {
-                let size = buffer.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-                spill.read_exact(&mut buffer[..size])?;
+                let size = buffer
+                    .len()
+                    .min(usize::try_from(left).unwrap_or(usize::MAX));
+                readers[side].read_exact(&mut buffer[..size])?;
                 file.write_all(&buffer[..size])?;
                 left -= size as u64;
             }
-            return Ok(());
-        };
-        file.write_all(parts[part])
-    })
+            Ok(())
+        },
+    )
 }
 
 /// Writes the header and then every section, which `section` writes by position.
