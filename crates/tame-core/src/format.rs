@@ -6,9 +6,9 @@
 
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::Pod;
@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::text::UNICODE_VERSION;
-use crate::{Error, Fingerprint, Gram, IndexView, Result, Settings, SideView};
+use crate::{Error, Fingerprint, Gram, IndexView, Result, Settings, Side, SideView};
 
 const MAGIC: &[u8; 8] = b"TAMEIDX\0";
 const VERSION: u32 = 1;
@@ -36,6 +36,7 @@ const NAMES: [&str; SECTION_COUNT] = [
 ];
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const ZEROS: [u8; ALIGN] = [0; ALIGN];
+const COPY_BUFFER: usize = 1 << 20;
 #[cfg(target_endian = "big")]
 compile_error!("TAME-MT indexes store native values in little-endian order");
 
@@ -51,7 +52,7 @@ struct Header {
     target: Option<Sections>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Section {
     length: u64,
@@ -344,10 +345,82 @@ pub fn save(index: &IndexView<'_>, path: &Path) -> Result<()> {
         .target
         .map(|_| make_sections(&parts[SECTION_COUNT..], &hashes[SECTION_COUNT..]))
         .transpose()?;
+    let source = make_sections(&parts[..SECTION_COUNT], &hashes[..SECTION_COUNT])?;
+    write_index(path, index.settings, source, target, |at, file| {
+        file.write_all(parts[at])
+    })
+}
+
+/// Writes a built side to a temporary file next to `near`, so that its memory can be
+/// freed before the other side is built. Dropping the result deletes the file.
+pub struct Spilled {
+    path: PathBuf,
+    sections: Sections,
+}
+
+impl Drop for Spilled {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub fn spill(side: &Side, near: &Path) -> Result<Spilled> {
+    let parts = side_sections(SideView::from(side));
+    let hashes: Vec<blake3::Hash> = parts.par_iter().map(|part| blake3::hash(part)).collect();
+    let path = temp_path(near, "spill")?;
+    let io = io_err(near);
+    let spilled = Spilled {
+        path,
+        sections: make_sections(&parts, &hashes)?,
+    };
+    let mut file = File::create_new(&spilled.path).map_err(&io)?;
+    for part in parts {
+        file.write_all(part).map_err(&io)?;
+    }
+    Ok(spilled)
+}
+
+/// Saves a source side that was spilled earlier together with a target side in memory.
+/// The file is identical to the one `save` writes for both sides.
+pub fn save_spilled(
+    settings: &Settings,
+    source: &Spilled,
+    target: &Side,
+    path: &Path,
+) -> Result<()> {
+    let parts = side_sections(SideView::from(target));
+    let hashes: Vec<blake3::Hash> = parts.par_iter().map(|part| blake3::hash(part)).collect();
+    let target_sections = make_sections(&parts, &hashes)?;
+    let mut spill = File::open(&source.path).map_err(io_err(path))?;
+    let mut buffer = vec![0u8; COPY_BUFFER];
+    let sections = source.sections.clone();
+    write_index(path, settings, sections, Some(target_sections), |at, file| {
+        let Some(part) = at.checked_sub(SECTION_COUNT) else {
+            let mut left = source.sections[at].length;
+            while left > 0 {
+                let size = buffer.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                spill.read_exact(&mut buffer[..size])?;
+                file.write_all(&buffer[..size])?;
+                left -= size as u64;
+            }
+            return Ok(());
+        };
+        file.write_all(parts[part])
+    })
+}
+
+/// Writes the header and then every section, which `section` writes by position.
+fn write_index(
+    path: &Path,
+    settings: &Settings,
+    source: Sections,
+    target: Option<Sections>,
+    section: impl FnMut(usize, &mut File) -> io::Result<()>,
+) -> Result<()> {
     let header = Header {
         unicode_version: UNICODE_VERSION.to_string(),
-        settings: index.settings.clone(),
-        source: make_sections(&parts[..SECTION_COUNT], &hashes[..SECTION_COUNT])?,
+        settings: settings.clone(),
+        source,
         target,
     };
     let header_bytes = serde_json::to_vec(&header)
@@ -355,35 +428,43 @@ pub fn save(index: &IndexView<'_>, path: &Path) -> Result<()> {
     let msg = "index header is larger than 1 MiB";
     check(header_bytes.len() <= MAX_HEADER, msg)?;
     let layout = layout(header_bytes.len(), &header)?;
-    write_atomically(path, &header_bytes, &layout, &parts)
+    write_atomically(path, &header_bytes, &layout, section)
 }
 
-fn write_atomically(path: &Path, header: &[u8], layout: &Layout, parts: &[&[u8]]) -> Result<()> {
+fn temp_path(path: &Path, kind: &str) -> Result<PathBuf> {
     let Some(file_name) = path.file_name() else {
         return Err(io_err(path)(io::ErrorKind::InvalidInput.into()));
     };
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let file_name = file_name.to_string_lossy();
-    let name = format!(".{file_name}.{pid}.{unique}.tmp");
-    let temp = path.with_file_name(name);
+    Ok(path.with_file_name(format!(".{file_name}.{pid}.{unique}.{kind}")))
+}
+
+fn write_atomically(
+    path: &Path,
+    header: &[u8],
+    layout: &Layout,
+    mut section: impl FnMut(usize, &mut File) -> io::Result<()>,
+) -> Result<()> {
+    let temp = temp_path(path, "tmp")?;
     let io = io_err(path);
     let written = (|| -> Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         let mut file = options.open(&temp).map_err(&io)?;
-        let mut put = |bytes: &[u8]| file.write_all(bytes).map_err(&io);
-        put(MAGIC)?;
-        put(&VERSION.to_le_bytes())?;
+        let put = |file: &mut File, bytes: &[u8]| file.write_all(bytes).map_err(&io);
+        put(&mut file, MAGIC)?;
+        put(&mut file, &VERSION.to_le_bytes())?;
         let header_len = u32::try_from(header.len()).map_err(|_| too_large())?;
-        put(&header_len.to_le_bytes())?;
-        put(blake3::hash(header).as_bytes())?;
-        put(header)?;
+        put(&mut file, &header_len.to_le_bytes())?;
+        put(&mut file, blake3::hash(header).as_bytes())?;
+        put(&mut file, header)?;
         let mut cursor = header.len().checked_add(PREAMBLE).ok_or_else(too_large)?;
-        for (range, part) in layout.ranges.iter().zip(parts) {
+        for (index, range) in layout.ranges.iter().enumerate() {
             let gap = range.start.checked_sub(cursor).ok_or_else(too_large)?;
-            put(ZEROS.get(..gap).ok_or_else(too_large)?)?;
-            put(part)?;
+            put(&mut file, ZEROS.get(..gap).ok_or_else(too_large)?)?;
+            section(index, &mut file).map_err(&io)?;
             cursor = range.end;
         }
         file.flush().map_err(&io)?;

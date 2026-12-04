@@ -42,6 +42,23 @@ def read_lines(path: Path) -> list[str]:
     return _native.read_lines(path)
 
 
+def _native_settings(config: Config) -> tuple[list[int], bool, bool, bool]:
+    return (
+        list(config.ngram_orders),
+        config.lowercase,
+        config.strip_diacritics,
+        config.normalize_punctuation,
+    )
+
+
+def build_index_file(
+    source: Path, target: Path | None, out: Path, config: Config, *, threads: int | None = None
+) -> int:
+    """Index training files, save the result and return its row count. Uses less memory
+    than `Index.build` followed by `save`."""
+    return _native.build_file(source, target, out, _native_settings(config), threads)
+
+
 class Index:
     """A searchable training corpus."""
 
@@ -58,14 +75,8 @@ class Index:
         threads: int | None = None,
     ) -> Index:
         """Index training lines. Pair and TM results need `target`."""
-        config = config or Config()
-        settings = (
-            list(config.ngram_orders),
-            config.lowercase,
-            config.strip_diacritics,
-            config.normalize_punctuation,
-        )
         lines = None if target is None else list(target)
+        settings = _native_settings(config or Config())
         return cls(_native.Index.build(list(source), lines, settings, threads))
 
     @classmethod

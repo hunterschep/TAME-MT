@@ -75,6 +75,16 @@ fn to_match(best: Best) -> Match {
     (best.score, best.row, best.reference, best.exact)
 }
 
+fn to_settings(settings: (Vec<u8>, bool, bool, bool)) -> Settings {
+    let (orders, lowercase, strip_diacritics, normalize_punctuation) = settings;
+    Settings {
+        orders,
+        lowercase,
+        strip_diacritics,
+        normalize_punctuation,
+    }
+}
+
 enum Storage {
     Memory(Box<tame_core::Index>),
     File(Box<MappedIndex>),
@@ -106,13 +116,7 @@ impl Index {
         settings: (Vec<u8>, bool, bool, bool),
         threads: Option<usize>,
     ) -> PyResult<Self> {
-        let (orders, lowercase, strip_diacritics, normalize_punctuation) = settings;
-        let settings = Settings {
-            orders,
-            lowercase,
-            strip_diacritics,
-            normalize_punctuation,
-        };
+        let settings = to_settings(settings);
         let built = run(py, threads, move || {
             let source: Lines = source.into_iter().collect();
             let target = target.map(|lines| lines.into_iter().collect());
@@ -227,6 +231,28 @@ impl Index {
     }
 }
 
+/// Reads the training files, builds an index, saves it and returns its row count. Only one side is in memory at
+/// a time while building, and Python never holds the text.
+#[pyfunction]
+#[pyo3(signature = (source, target, out, settings, threads=None))]
+fn build_file(
+    py: Python<'_>,
+    source: PathBuf,
+    target: Option<PathBuf>,
+    out: PathBuf,
+    settings: (Vec<u8>, bool, bool, bool),
+    threads: Option<usize>,
+) -> PyResult<usize> {
+    let settings = to_settings(settings);
+    run(py, threads, move || {
+        let source = io::read_lines(&source)?;
+        let rows = source.len();
+        let target = target.map(|path| io::read_lines(&path)).transpose()?;
+        index::build_to_file(&settings, source, target, &out)?;
+        Ok(rows)
+    })
+}
+
 /// Reads the lines of a text or gzip file.
 #[pyfunction]
 fn read_lines(py: Python<'_>, path: PathBuf) -> PyResult<Vec<String>> {
@@ -246,6 +272,7 @@ fn hash_lines(py: Python<'_>, lines: Vec<String>) -> PyResult<String> {
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("UNICODE_VERSION", text::UNICODE_VERSION)?;
     module.add_class::<Index>()?;
+    module.add_function(wrap_pyfunction!(build_file, module)?)?;
     module.add_function(wrap_pyfunction!(read_lines, module)?)?;
     module.add_function(wrap_pyfunction!(hash_lines, module)?)
 }

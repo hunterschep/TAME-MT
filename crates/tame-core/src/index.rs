@@ -1,10 +1,12 @@
 //! Parallel index construction.
 
 use std::cmp::Ordering;
+use std::path::Path;
 
 use rayon::prelude::*;
 
 use crate::grams::gram_set;
+use crate::format::{save, save_spilled, spill};
 use crate::text;
 use crate::{Error, Fingerprint, Gram, Index, Lines, Result, Settings, Side};
 
@@ -33,8 +35,43 @@ struct Pair {
 
 /// Builds an index. The result does not depend on the number of threads.
 pub fn build(settings: &Settings, source: Lines, target: Option<Lines>) -> Result<Index> {
+    check_inputs(settings, &source, target.as_ref())?;
+    let source = build_side(settings, source);
+    let target = target.map(|lines| build_side(settings, lines));
+    Ok(Index {
+        settings: settings.clone(),
+        source,
+        target,
+    })
+}
+
+/// Builds an index and saves it to `path`. The file is the same as `build` and `save`
+/// give, but the first side goes to disk before the second is built, which lowers the
+/// peak memory.
+pub fn build_to_file(
+    settings: &Settings,
+    source: Lines,
+    target: Option<Lines>,
+    path: &Path,
+) -> Result<()> {
+    check_inputs(settings, &source, target.as_ref())?;
+    let source = build_side(settings, source);
+    let Some(target) = target else {
+        let index = Index {
+            settings: settings.clone(),
+            source,
+            target: None,
+        };
+        return save(&index.view(), path);
+    };
+    let spilled = spill(&source, path)?;
+    drop(source);
+    save_spilled(settings, &spilled, &build_side(settings, target), path)
+}
+
+fn check_inputs(settings: &Settings, source: &Lines, target: Option<&Lines>) -> Result<()> {
     settings.validate()?;
-    if let Some(target) = &target
+    if let Some(target) = target
         && target.len() != source.len()
     {
         return Err(Error::Input(format!(
@@ -50,13 +87,7 @@ pub fn build(settings: &Settings, source: Lines, target: Option<Lines>) -> Resul
             u32::MAX
         )));
     }
-    let source = build_side(settings, source);
-    let target = target.map(|lines| build_side(settings, lines));
-    Ok(Index {
-        settings: settings.clone(),
-        source,
-        target,
-    })
+    Ok(())
 }
 
 fn build_side(settings: &Settings, lines: Lines) -> Side {

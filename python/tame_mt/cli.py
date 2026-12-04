@@ -15,7 +15,15 @@ from typing import Any
 import numpy
 import sacrebleu
 
-from tame_mt.api import Index, __version__, audit, check_settings, read_lines, score
+from tame_mt.api import (
+    Index,
+    __version__,
+    audit,
+    build_index_file,
+    check_settings,
+    read_lines,
+    score,
+)
 from tame_mt.artifact import atomic_write, read_cache, write_segments
 from tame_mt.errors import TameError
 from tame_mt.metrics import parse_scores
@@ -386,10 +394,9 @@ def _run_index_build(args: argparse.Namespace) -> int:
     config = Config(**_config_changes(args))
     inputs = [("--train-src", args.train_src), ("--train-tgt", args.train_tgt)]
     _check_paths(inputs, [("--out", args.out)])
-    built = _build_index(args, config)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    built.save(args.out)
-    print(f"Built index with {built.rows} rows: {args.out}")
+    rows = build_index_file(args.train_src, args.train_tgt, args.out, config, threads=args.threads)
+    print(f"Built index with {rows} rows: {args.out}")
     print(f"{_PROGRAM}: warning: {args.out} contains the training text", file=sys.stderr)
     return 0
 
