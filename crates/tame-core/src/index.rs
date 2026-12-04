@@ -122,22 +122,22 @@ fn build_partition(settings: &Settings, lines: &Lines, first: usize, end: usize)
         }
         pairs.sort_unstable_by_key(|pair| (pair.gram, pair.row));
         runs.push(run_from_pairs(&pairs, first as u32));
+        // Merge like a binary counter so that only a few runs exist at any time.
+        while let [.., older, newer] = runs.as_slice()
+            && older.rows.len() < 2 * newer.rows.len()
+        {
+            let (Some(newer), Some(older)) = (runs.pop(), runs.pop()) else {
+                break;
+            };
+            runs.push(merge_pair(older, newer));
+        }
         batch_start = batch_end;
     }
 
-    while runs.len() > 1 {
-        let mut merged = Vec::with_capacity(runs.len().div_ceil(2));
-        let mut iter = runs.into_iter();
-        while let Some(left) = iter.next() {
-            match iter.next() {
-                Some(right) => merged.push(merge_pair(left, right)),
-                None => merged.push(left),
-            }
-        }
-        runs = merged;
-    }
     let run = runs
-        .pop()
+        .into_iter()
+        .rev()
+        .reduce(|newer, older| merge_pair(older, newer))
         .unwrap_or_else(|| run_from_pairs(&[], first as u32));
     (run, gram_counts, fingerprints)
 }
