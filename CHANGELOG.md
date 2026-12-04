@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1 - 2026-12-03
+
+- Simpler engine and package code. Every reported value is the same as in 1.0.0.
+- `docs/quickstart.md` gives measured time and memory for 1M training pairs.
+- A test now covers the pruned pair search on corpora large enough to reach it.
+
 ## 1.0.0 - 2026-12-02
 
 This is a rewrite. It does not support the 0.x API, options, indexes, or caches. See
